@@ -99,3 +99,36 @@ fn exports_are_complete() {
     std::fs::remove_dir_all(&dir).unwrap();
     let _ = SR;
 }
+
+#[test]
+fn every_instrument_is_in_tune() {
+    let mut s = short(0, "tuning", 60);
+    s.settings.bpm = 60.0; s.swing = 0.0; s.master = 1;
+    let mut seen = std::collections::HashSet::new();
+    let all: Vec<_> = instruments::for_role(Role::Lead).into_iter().chain(instruments::for_role(Role::Bass)).filter(|x| seen.insert(x.id)).collect();
+    let res: Vec<_> = all.par_iter().map(|x| {
+        let (lo, hi) = (x.lo.max(33), x.hi.min(88));
+        let mut s = s.clone(); let ps: Vec<i32> = (0..6).map(|k| lo + (hi - lo) * k / 5).collect();
+        s.tracks[0] = ps.iter().enumerate().map(|(i, p)| Note::new(2.0 + 3.0 * i as f64, 1.5, *p, 0.8)).collect();
+        let st = render_stem(&s, 0, &TrackCfg { inst: x.id.into(), ..Default::default() }, &[]);
+        let mut only: Vec<Option<Stem>> = (0..STEMS).map(|_| None).collect(); only[0] = Some(st);
+        let mut cfg = defaults(&s); cfg[0].space = 0.0; cfg[0].pan = 0.0;
+        let b = mixdown(&s, &only, &cfg);
+        let cents: Vec<f32> = ps.iter().enumerate().map(|(i, p)| {
+            let a = ((2.0 + 3.0 * i as f32 + 0.12) * SR) as usize; let y: Vec<f32> = (a..a + 16384).map(|k| b.l[k] + b.r[k]).collect();
+            // Autocorrelation peak within a semitone and a half of the written pitch.
+            let f = 440.0 * 2f32.powf((*p as f32 - 69.0) / 12.0);
+            let ac = |lag: f32| -> f32 { let n = 8192; (0..n).map(|k| { let q = k as f32 + lag; let j = q as usize; let t = q - j as f32; y[k] * (y[j] * (1.0 - t) + y[j + 1] * t) }).sum() };
+            // A few periods at once sharpen the peak for high notes without reaching the next one.
+            let m = (400.0 * f / SR).ceil().clamp(1.0, 4.0);
+            (-150..=150).step_by(3).map(|c| (c as f32, ac(m * SR / (f * 2f32.powf(c as f32 / 1200.0))))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
+        }).collect();
+        let mut c = cents.clone(); c.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        (x.name, c[3].abs(), cents)
+    }).collect();
+    for r in &res { println!("{:24} median {:5.0}  {:?}", r.0, r.1, r.2) }
+    // These two ring with inharmonic overtones, which this method cannot read. Their spectra were
+    // checked by hand: the glockenspiel's fundamental is on pitch and the bells' partials run 2 : 2.9 : 4.
+    let bad: Vec<_> = res.iter().filter(|r| r.1 > 20.0 && !matches!(r.0, "Glockenspiel" | "Tubular bells")).map(|r| r.0).collect();
+    assert!(bad.is_empty(), "out of tune: {bad:?}");
+}

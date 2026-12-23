@@ -435,6 +435,6 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
     }
     let nm = |m: usize| match m { 0 => "Verse", 1 => "Hook", 2 => "Lift", 3 => "Bridge", 4 => "Theme", 5 => "Development", _ => "" };
     let lines: Vec<String> = mats.iter().filter(|(k, _)| **k < 6 && need.contains(k)).map(|(k, p)| format!("{}: {} — {}", nm(*k), p.text(), p.how)).collect();
-    out.push(Formula { module: M_HARMONY, headline: format!("{} {}{}", NOTE_NAMES[c.key as usize], c.mode.name(), if one_loop { ", one loop throughout" } else { "" }), detail: format!("{}.{shift_note}", lines.join("\n")) });
+    out.push(Formula { module: M_HARMONY, headline: format!("{} {}{}", NOTE_NAMES[c.key as usize], c.mode.name(), if one_loop { ", main sections share one progression" } else { "" }), detail: format!("{}.{shift_note}", lines.join("\n")) });
     ev
 }

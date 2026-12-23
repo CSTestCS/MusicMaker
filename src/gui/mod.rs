@@ -148,6 +148,7 @@ impl App {
         self.build(true);
         self.keep = keep; self.autoplay = false;
         self.title = pr.title;
+        self.recent[0].1 = self.title.clone();
         if pr.mixer.len() == STEMS { self.cfg = pr.mixer }
         self.file = Some(p.to_path_buf());
         self.push();
