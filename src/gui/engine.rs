@@ -65,21 +65,22 @@ fn worker(s: &(Mutex<State>, Condvar), ctx: &eframe::egui::Context) {
 fn render(h: &mut Have, w: &Want, say: &dyn Fn(&str, f32), newer: &dyn Fn() -> bool) -> Option<Buf> {
     if !h.song.as_ref().map_or(false, |s| Arc::ptr_eq(s, &w.song)) {
         // Free the previous song before building the next one.
-        h.stems = (0..STEMS).map(|_| None).collect(); h.keys = vec![None; STEMS]; h.lyrics = None; h.song = Some(w.song.clone());
+        h.stems.clear(); h.keys.clear(); h.lyrics = None; h.song = Some(w.song.clone());
     }
+    h.stems.resize_with(w.cfg.len(), || None); h.keys.resize(w.cfg.len(), None);
     if h.lyrics.as_ref() != Some(&w.lyrics) { h.score = Arc::new(align(&w.song, &w.lyrics)); h.lyrics = Some(w.lyrics.clone()) }
     let key = |i: usize| match i {
         FX => "fx".to_string(),
         VOX => format!("{:?}{:?}", w.voice, h.score.lines),
-        _ => format!("{}|{}|{:?}", w.cfg[i].inst, w.cfg[i].bright, if i == 0 { &h.score.ranges[..] } else { &[] }),
+        _ => { let c = &w.cfg[i]; let lead = i == 0 || c.layer.map_or(false, |l| l.part.role() == crate::compose::Role::Lead); format!("{}|{}|{}|{:?}|{:?}", c.inst, crate::audio::import::serial(&c.inst), c.bright, c.layer, if lead { &h.score.ranges[..] } else { &[] }) }
     };
-    let stale: Vec<usize> = (0..VOX).filter(|i| h.keys[*i].as_ref() != Some(&key(*i))).collect();
+    let stale: Vec<usize> = (0..w.cfg.len()).filter(|i| *i != VOX && h.keys[*i].as_ref() != Some(&key(*i))).collect();
     let sing = h.keys[VOX].as_ref() != Some(&key(VOX));
     let total = stale.len() as f32 + if sing && !h.score.lines.is_empty() { 5.0 } else { 0.0 } + 1.5;
     let mut done = 0.0;
     for c in stale.chunks(3) {
         if newer() { return None }
-        say(&if stale.len() > 3 { "Playing the instruments".to_string() } else { format!("Rendering {}", c.iter().map(|i| stem_name(*i).to_lowercase()).collect::<Vec<_>>().join(", ")) }, done / total);
+        say(&if stale.len() > 3 { "Playing the instruments".to_string() } else { format!("Rendering {}", c.iter().map(|i| w.cfg[*i].layer.map_or_else(|| stem_name(*i).to_string(), |l| l.part.name()).to_lowercase()).collect::<Vec<_>>().join(", ")) }, done / total);
         let r: Vec<Stem> = c.par_iter().map(|i| render_stem(&w.song, *i, &w.cfg[*i], &h.score.ranges)).collect();
         for (i, s) in c.iter().zip(r) { h.stems[*i] = Some(s); h.keys[*i] = Some(key(*i)) }
         done += c.len() as f32;
@@ -93,4 +94,27 @@ fn render(h: &mut Have, w: &Want, say: &dyn Fn(&str, f32), newer: &dyn Fn() -> b
     if newer() { return None }
     say("Mixing", 1.0 - 1.5 / total);
     Some(mixdown(&w.song, &h.stems, &w.cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compose::{compose, layer::*, profile::FUNCTIONS, Settings};
+
+    /// Parts are added, changed and removed one at a time, as in the window.
+    #[test]
+    fn worker_keeps_up_with_added_parts() {
+        let f = FUNCTIONS.iter().position(|f| f.name == "Social short").unwrap();
+        let song = Arc::new(compose(&Settings { function: f, length: Some(12), seed: "worker".into(), ..Default::default() }));
+        let mut e = Engine::new(Default::default()); let mut cfg = defaults(&song);
+        let mut ask = |cfg: &Vec<TrackCfg>| { e.request(Want { song: song.clone(), cfg: cfg.clone(), lyrics: String::new(), voice: Default::default() }); while e.pending() { std::thread::sleep(std::time::Duration::from_millis(10)) } assert_eq!(e.error(), None); e.take().unwrap().mix.l.clone() };
+        let plain = ask(&cfg); let mut last = plain.clone();
+        for part in [Part::Harmony, Part::Ostinato, Part::Beat] {
+            cfg.push(TrackCfg { inst: song.suggested[0].clone(), layer: Some(Layer { part, octave: 0, place: Place::Everywhere, roll: 0 }), ..Default::default() });
+            if part == Part::Beat { cfg.last_mut().unwrap().inst = song.suggested[7].clone() }
+            let m = ask(&cfg); assert!(m != last, "{part:?} changes nothing"); last = m;
+        }
+        // Removing from the middle must not leave a neighbour's audio behind.
+        cfg.remove(STEMS + 1); let a = ask(&cfg); cfg.truncate(STEMS); assert_eq!(ask(&cfg), plain); assert!(a != last && a != plain);
+    }
 }

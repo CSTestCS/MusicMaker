@@ -12,7 +12,9 @@ Genres and functions only contain weightings (for example "triplet swing 80%, cl
 
 ## The modules
 
-**Form.** A template is chosen for the function: verse-chorus and AABA songs, DJ-style builds and drops, film arcs, loops, trailers, jingles. The seed can add a twist, such as dropping the intro, swapping the bridge for a solo, or a breakdown before the last chorus. Section lengths are fitted to the target duration at the chosen tempo.
+**Form.** A template is chosen for the function: verse-chorus and AABA songs, DJ-style builds and drops, film arcs, loops, trailers, jingles. The seed can add a twist, such as dropping the intro, swapping the bridge for a solo, or a breakdown before the last chorus. Other templates are strophic, *terminally climactic* (the song ends on a new, bigger section instead of another chorus) or *cumulative* (parts enter one by one). Repeats are varied: a second verse may be shorter, the last hook may be twice as long, and the last hook always carries the most energy. Section lengths are fitted to the target duration at the chosen tempo.
+
+**Tempo.** Part of the form. The seed decides whether a song keeps one speed or moves with its sections: slightly faster hooks, lead-ins that hold back, a contrasting bridge, a half- or double-speed turn, or a gradual rise. Changes fall on section borders, with a short glide unless that is turned off, and many endings slow down. Dance music mostly stays steady and film music moves the most. Any section can be set by hand, which never changes the notes.
 
 **Harmony.** Progressions come from one of several generators:
 - functional grammar (tonic, predominant, dominant), with open and closed phrase endings
@@ -22,16 +24,29 @@ Genres and functions only contain weightings (for example "triplet swing 80%, cl
 - modal vamps built on the mode's characteristic note
 - pedal points
 - historical schemata such as the Romanesca, the circle of fifths and the passamezzo antico
+- neo-Riemannian chains, where each chord keeps two notes of the last one and moves the third by a step
+- the rule of the octave, which harmonises a bass line that walks along the scale
 
-Substitution rules may follow: secondary dominants, borrowed chords, tritone substitution, chromatic mediants, the Neapolitan, inversions and suspensions. Voicings are chosen by finding the smoothest path through all possible voicings, avoiding parallel fifths and octaves where the style calls for it.
+Substitution rules may follow: secondary dominants, borrowed chords, tritone substitution, chromatic mediants, the Neapolitan, inversions and suspensions. Chords may change faster in the lead-in to a hook, and a deceptive cadence can delay the ending. Voicings are chosen by finding the smoothest path through all possible voicings, avoiding parallel fifths and octaves where the style calls for it.
 
-**Groove.** One accent signature is computed for the whole song from the metrical grid, a Euclidean or clave timeline and the seed's syncopation. Drums, bass, chords and melody all read it, so they lock together. Swing, fills and percussion patterns build on it.
+**Groove.** One accent signature is computed for the whole song from the metrical grid, a Euclidean or clave timeline and the seed's syncopation. Drums, bass, chords and melody all read it, so they lock together. Swing, fills and percussion patterns build on it, and a section can switch to a half-time or double-time feel.
 
-**Melody.** Short motifs are built from a rhythm vocabulary and a contour. They are developed by sequence, inversion, retrograde, fragmentation and new endings, and arranged as sentences, periods or call and response. Strong beats land on chord tones, leaps are answered by steps in the other direction, and phrases leave room to breathe. Several candidates are written and a critic keeps the best. Counter-melodies answer in the gaps, or move against the lead.
+**Melody.** Short motifs are built from a rhythm vocabulary and a contour. They are developed by sequence, inversion, retrograde, fragmentation, stretching, compression and new endings, and arranged as sentences, periods or call and response. Strong beats land on chord tones, leaps are answered by steps in the other direction, and phrases leave room to breathe. Bridges and other contrasting sections grow out of an earlier motif, so the song stays one piece. Hooks lean towards the shape found in tunes that get stuck in people's heads: a first phrase that rises, a second that falls, and one distinctive leap. The highest note is saved for the last hook. Several candidates are written and a critic keeps the best. Counter-melodies answer in the gaps, move against the lead, or imitate it as a canon.
 
 **Bass and accompaniment.** Bass styles include walking, tumbao, 808, off-beat, octave, dub and riff. Chord figures include Alberti, montuno, skank, Charleston, strum and gate. The hook can use a different style from the verse.
 
-**Arrangement.** Energy opens and closes layers in a seeded order, with risers, impacts and breakdowns at the section borders.
+**Arrangement.** Energy opens and closes layers in a seeded order, with risers, impacts and breakdowns at the section borders. The first hook can hold a layer back so that the last one is fuller, some parts enter halfway through a section, and the band can stop for a moment before a hook.
+
+**Added parts.** An instrument you add gets its own part, worked out from the song: a harmony in the key under the melody, a doubled part, a drone, or a pattern that reads the same chords and accents as everything else.
+
+## Where the structure rules come from
+
+Some of the weightings follow published findings:
+
+- Tempo changes in Billboard Hot 100 songs fall mostly on section borders, choruses are often slightly faster, and large shifts are rare (Carter and von Appen, *Intégral* 38, 2025).
+- Pop songs tend to repeat early and keep new material between about 15 and 35 percent (Dai, Zhang and Dannenberg, [arXiv 2209.00182](https://arxiv.org/abs/2209.00182), 2022).
+- Tunes that get stuck in people's heads favour common overall shapes with a few unusual leaps (Jakubowski and others, 2017).
+- Terminally climactic form was described by Brad Osborn, and cumulative form by Mark Spicer.
 
 ## The singer
 
@@ -44,4 +59,7 @@ The tests in `tests/` compose thousands of songs and check that:
 - strong beats carry chord tones and large leaps are balanced
 - the same seed gives the same song, and re-rolling a module leaves the others alone
 - in batches of 100 songs with one genre and function, no two songs share a hook or are near copies in form, harmony, rhythm and melody
+- hooks repeat early, new material stays in proportion, and the highest note falls in the last hook
+- sound lands where the tempo map says, and changing a tempo leaves the notes alone
+- added parts fit the chords in every genre, and damaged instrument files are refused without a crash
 - every genre, instrument and voice preset produces clean, correctly levelled sound, and every export format is complete

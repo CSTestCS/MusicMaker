@@ -71,6 +71,26 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ============================================================================
+Versilian Community Sample Library, VSCO 2 Community Edition, Virtuosity Drums,
+Growlybass and Ganjo (trimmed, tuned, looped and repacked)
+============================================================================
+
+These recordings are dedicated to the public domain under CC0 1.0 Universal
+(https://creativecommons.org/publicdomain/zero/1.0/). No credit is required;
+it is given here with thanks.
+
+Versilian Community Sample Library, Versilian Studios and contributors
+    https://github.com/sgossner/VCSL
+VSCO 2 Community Edition, Versilian Studios
+    https://github.com/sgossner/VSCO-2-CE
+Virtuosity Drums
+    https://github.com/sfzinstruments/virtuosity_drums
+Growlybass, Karoryfer Samples
+    https://github.com/sfzinstruments/karoryfer.growlybass
+Ganjo, recorded, edited and mapped by itsclipping
+    https://github.com/sfzinstruments/ganjo
+
+============================================================================
 CMU ARCTIC speech recordings: speakers slt, clb, bdl and rms (converted to spectral units; modified)
 ============================================================================
 
@@ -497,6 +517,7 @@ byteorder-lite 0.1.0: Unlicense OR MIT
 cc 1.15.0: MIT OR Apache-2.0
 cfg-if 1.0.5: MIT OR Apache-2.0
 cfg_aliases 0.2.2: MIT
+claxon 0.4.3: Apache-2.0
 codespan-reporting 0.13.1: Apache-2.0
 color 0.3.3: Apache-2.0 OR MIT
 cpal 0.18.2: Apache-2.0

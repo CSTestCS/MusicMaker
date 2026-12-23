@@ -1,10 +1,55 @@
 //! The four tabs below the timeline.
 
 use super::*;
-use crate::audio::instruments;
+use crate::audio::{import, instruments};
+use crate::compose::{layer::{Layer, Part, Place}, Role};
 use crate::voice::{align::guide, HARMONIES, SINGERS};
 
 fn capital(s: &str) -> String { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect()) }
+
+/// Instrument chooser with a search field. Returns true when the choice changed.
+fn choose(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, role: Role, inst: &mut String, find: &mut String, width: f32) -> bool {
+    let mut pick = inst.clone();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let mut step = 0i32;
+        if ui.add_sized([28.0, 28.0], Button::new("‹")).on_hover_text("Previous instrument").clicked() { step = -1 }
+        let now = instruments::get(inst);
+        let r = ComboBox::from_id_salt(id).width(width).truncate().close_behavior(PopupCloseBehavior::CloseOnClickOutside).height(460.0).selected_text(now.name.to_string()).show_ui(ui, |ui| {
+            let f = ui.add(TextEdit::singleline(find).hint_text("Search").desired_width(f32::INFINITY));
+            if ui.memory(|m| m.focused().is_none()) { f.request_focus() }
+            let want = find.to_lowercase(); let mut cat = ""; let mut any = false;
+            for x in instruments::for_role(role).iter().filter(|x| want.is_empty() || x.name.to_lowercase().contains(&want) || x.cat.to_lowercase().contains(&want)) {
+                any = true;
+                if x.cat != cat { if !cat.is_empty() { ui.add_space(6.0) } cat = x.cat; ui.label(dim(cat).small()); }
+                if ui.selectable_label(*inst == x.id, x.name.to_string()).clicked() { pick = x.id.to_string(); find.clear(); ui.close() }
+            }
+            if !any { ui.label(dim("Nothing found")); }
+        });
+        if r.inner.is_none() && r.response.clicked() { find.clear() }
+        if ui.add_sized([28.0, 28.0], Button::new("›")).on_hover_text("Next instrument").clicked() { step = 1 }
+        if step != 0 { let list = instruments::for_role(role); let k = list.iter().position(|x| x.id == *inst).unwrap_or(0) as i32; pick = list[(k + step).rem_euclid(list.len() as i32) as usize].id.to_string() }
+    });
+    let new = pick != *inst; *inst = pick; new
+}
+
+/// Volume, pan, space and brightness. Returns a delay in milliseconds when something moved.
+fn strip(ui: &mut Ui, c: &mut TrackCfg, bright: bool) -> Option<u64> {
+    let mut wait = None;
+    let mut s = |ui: &mut Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, reset: f32, tip: String, ms: u64| { let x = ui.add(Slider::new(v, r.clone()).show_value(false).trailing_fill(*r.start() == 0.0)).on_hover_text(tip + "\nDouble-click to reset"); if x.double_clicked() { *v = reset; wait = Some(ms) } else if x.changed() { wait = Some(ms) } };
+    let t = format!("Volume {:+.1} dB", c.vol); s(ui, &mut c.vol, -24.0..=12.0, 0.0, t, 120);
+    let t = if c.pan.abs() < 0.02 { "Pan: centre".into() } else { format!("Pan {:.0}% {}", c.pan.abs() * 100.0, if c.pan < 0.0 { "left" } else { "right" }) }; s(ui, &mut c.pan, -1.0..=1.0, 0.0, t, 120);
+    let t = format!("Space {}", pct(c.space)); s(ui, &mut c.space, 0.0..=1.0, 0.5, t, 120);
+    if bright { let t = format!("Brightness {}", pct(c.bright)); s(ui, &mut c.bright, 0.0..=1.0, 0.5, t, 350) } else { ui.label(""); }
+    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 4.0; if latch(ui, "M", &mut c.mute, WARN, "Mute") | latch(ui, "S", &mut c.solo, STEM[4], "Solo") { wait = Some(40) } });
+    wait
+}
+
+/// A fitting instrument for a new part, avoiding what is already in use.
+fn suggest(song: &Song, role: Role, used: &[TrackCfg]) -> String {
+    let l = song.genre().inst[ROLES.iter().position(|r| *r == role).unwrap()];
+    l.iter().find(|x| !used.iter().any(|c| c.inst == **x)).or(l.first()).map_or_else(|| instruments::for_role(role)[0].id.to_string(), |x| x.to_string())
+}
 
 const MODULE_COL: [usize; 7] = [8, 2, 6, 0, 5, 4, 3];
 
@@ -12,6 +57,8 @@ impl App {
     pub(super) fn frame_tab(&mut self, ui: &mut Ui, song: &Arc<Song>) {
         let mut roll = None;
         ScrollArea::vertical().id_salt("frame").auto_shrink([false, false]).show(ui, |ui| {
+            self.tempo_card(ui, song);
+            ui.add_space(2.0);
             ui.label(dim("The formulas this seed selected, module by module. Re-roll one to replace that part and leave the others as they are."));
             let order: [&[usize]; 2] = [&[M_FORM, M_MELODY, M_BASS, M_ARRANGE], &[M_HARMONY, M_GROOVE, M_ACCOMP]];
             ui.columns(2, |cols| for (c, list) in order.into_iter().enumerate() {
@@ -39,6 +86,43 @@ impl App {
         if let Some(m) = roll { self.reroll(m) }
     }
 
+    /// Tempo of every section, either from the seed or set by hand.
+    fn tempo_card(&mut self, ui: &mut Ui, song: &Arc<Song>) {
+        let mut st = self.pending.as_ref().map_or_else(|| song.settings.clone(), |p| p.0.clone());
+        let before = st.clone();
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(h("Tempo by section", 15.5));
+                ComboBox::from_id_salt("tempo2").width(170.0).selected_text(st.tempo.name()).show_ui(ui, |ui| for p in TempoPlan::ALL { ui.selectable_value(&mut st.tempo, p, p.name()).on_hover_text(p.blurb()); });
+                ui.checkbox(&mut st.tempo_glide, "Glide between tempos").on_hover_text("Lean into the next tempo during the last bar of a section. Off: change on the downbeat.");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if !st.section_bpm.is_empty() && ui.button("Reset all").on_hover_text("Go back to the tempos the seed chose").clicked() { st.section_bpm.clear() });
+            });
+            // Even tiles; wrapping would not know the size of a framed cell in advance.
+            let per = (((ui.available_width() + 6.0) / 124.0) as usize).max(1);
+            let w = (ui.available_width() + 6.0) / per as f32 - 6.0;
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let all: Vec<(usize, &Section)> = song.sections.iter().enumerate().collect();
+            for row in all.chunks(per) { ui.horizontal(|ui| for (i, s) in row {
+                let hand = st.section_bpm.get(i).copied();
+                let (rect, _) = ui.allocate_exact_size(vec2(w, 57.0), Sense::hover());
+                ui.painter().rect_filled(rect, 6.0, if hand.is_some() { ACCENT.gamma_multiply(0.24) } else { BG.gamma_multiply(0.6) });
+                let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 5.0))).layout(Layout::top_down(Align::LEFT)));
+                ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
+                ui.add(Label::new(dim(&s.label).size(12.0)).truncate());
+                ui.horizontal(|ui| {
+                    let mut v = hand.unwrap_or(s.bpm); let room = w - 16.0 - if hand.is_some() { 27.0 } else { 0.0 };
+                    if ui.add_sized([room, 24.0], DragValue::new(&mut v).range(tempo::MIN_BPM..=tempo::MAX_BPM).speed(0.4).max_decimals(0).suffix(" BPM")).on_hover_text("Drag, or click to type").changed() { st.section_bpm.insert(*i, v); }
+                    if hand.is_some() && ui.add_sized([24.0, 24.0], Button::new("×")).on_hover_text("Use the tempo from the seed").clicked() { st.section_bpm.remove(i); }
+                });
+            }); }
+        });
+        if st != before {
+            let same = st == song.settings;
+            self.pending = if same { None } else { Some((st, Instant::now() + Duration::from_millis(450))) };
+        }
+    }
+
     pub(super) fn instruments_tab(&mut self, ui: &mut Ui, song: &Arc<Song>) {
         let mut wait = None;
         ScrollArea::vertical().id_salt("inst").auto_shrink([false, false]).show(ui, |ui| {
@@ -49,43 +133,126 @@ impl App {
                     let empty = match i { 0..=7 => song.tracks[i].is_empty(), FX => song.fx.is_empty(), _ => self.score.lines.is_empty() };
                     let c = &mut self.cfg[i];
                     ui.horizontal(|ui| { let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover()); ui.painter().rect_filled(r, 3.0, STEM[i].gamma_multiply(if empty { 0.35 } else { 1.0 })); ui.label(if empty { dim(stem_name(i)) } else { RichText::new(stem_name(i)) }); });
-                    if i < 8 {
-                        let list = instruments::for_role(ROLES[i]);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let mut step = 0i32;
-                            if ui.add_sized([28.0, 28.0], Button::new("‹")).on_hover_text("Previous instrument").clicked() { step = -1 }
-                            let mut pick = c.inst.clone();
-                            ComboBox::from_id_salt(("inst", i)).width(210.0).selected_text(instruments::get(&c.inst).name).show_ui(ui, |ui| {
-                                let mut cat = "";
-                                for x in &list { if x.cat != cat { if !cat.is_empty() { ui.add_space(6.0) } cat = x.cat; ui.label(dim(cat).small()); } ui.selectable_value(&mut pick, x.id.to_string(), x.name); }
-                            });
-                            if ui.add_sized([28.0, 28.0], Button::new("›")).on_hover_text("Next instrument").clicked() { step = 1 }
-                            if step != 0 { let k = list.iter().position(|x| x.id == c.inst).unwrap_or(0) as i32; pick = list[(k + step).rem_euclid(list.len() as i32) as usize].id.to_string() }
-                            if pick != c.inst { c.inst = pick; wait = Some(120) }
-                        });
-                    } else if i == FX { ui.label(dim("Risers and impacts")); } else { ui.label(dim(if empty { "Add lyrics in the Vocals tab" } else { SINGERS[self.voice.singer].0 })); }
+                    if i < 8 { if choose(ui, ("inst", i), ROLES[i], &mut c.inst, &mut self.find, 210.0) { wait = Some(120) } }
+                    else if i == FX { ui.label(dim("Risers and impacts")); } else { ui.label(dim(if empty { "Add lyrics in the Vocals tab" } else { SINGERS[self.voice.singer].0 })); }
                     ui.spacing_mut().slider_width = sl;
-                    let mut s = |ui: &mut Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, reset: f32, tip: String, ms: u64| { let x = ui.add(Slider::new(v, r.clone()).show_value(false).trailing_fill(*r.start() == 0.0)).on_hover_text(tip + "\nDouble-click to reset"); if x.double_clicked() { *v = reset; wait = Some(ms) } else if x.changed() { wait = Some(ms) } };
-                    let t = format!("{:+.1} dB", c.vol); s(ui, &mut c.vol, -24.0..=12.0, 0.0, t, 120);
-                    let t = if c.pan.abs() < 0.02 { "Centre".into() } else { format!("{:.0}% {}", c.pan.abs() * 100.0, if c.pan < 0.0 { "left" } else { "right" }) }; s(ui, &mut c.pan, -1.0..=1.0, 0.0, t, 120);
-                    let t = pct(c.space); s(ui, &mut c.space, 0.0..=1.0, 0.5, t, 120);
-                    if i < 8 { let t = pct(c.bright); s(ui, &mut c.bright, 0.0..=1.0, 0.5, t, 350) } else { ui.label(""); }
-                    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 4.0; if latch(ui, "M", &mut c.mute, WARN, "Mute") | latch(ui, "S", &mut c.solo, STEM[4], "Solo") { wait = Some(40) } });
+                    wait = strip(ui, c, i < 8).or(wait);
                     ui.end_row();
                 }
             });
+            self.layers(ui, song, &mut wait);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Use the suggested instruments").on_hover_text("Restore the instruments and mix chosen for this song").clicked() { self.cfg = defaults(song); wait = Some(0) }
+                if ui.button("Use the suggested instruments").on_hover_text("Restore the instruments and mix chosen for this song").clicked() { let extra = self.cfg.split_off(STEMS); self.cfg = defaults(song); self.cfg.extend(extra); wait = Some(0) }
                 if ui.button("Shuffle instruments").on_hover_text("Pick another set that suits this genre").clicked() {
                     let mut r = crate::rng::Rng::new(crate::rng::hash_str(&random_seed()));
                     for i in 0..8 { let l = song.genre().inst[i]; if !l.is_empty() { self.cfg[i].inst = r.pick(l).to_string() } }
+                    for i in STEMS..self.cfg.len() { let role = self.cfg[i].layer.unwrap().part.role(); let l = song.genre().inst[ROLES.iter().position(|x| *x == role).unwrap()]; if !l.is_empty() { self.cfg[i].inst = r.pick(l).to_string() } }
                     wait = Some(0);
                 }
             });
+            ui.add_space(6.0);
+            self.library(ui, song, &mut wait);
         });
         if let Some(ms) = wait { self.soon(ms) }
+    }
+
+    /// Parts added on top of the generated ones.
+    fn layers(&mut self, ui: &mut Ui, song: &Arc<Song>, wait: &mut Option<u64>) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(h("Added instruments", 15.5));
+            let full = self.cfg.len() >= STEMS + 16;
+            if ui.add_enabled(!full, Button::new("Add an instrument")).on_hover_text("Put another part on top of this song").on_disabled_hover_text("Sixteen added parts is the limit").clicked() {
+                let used: Vec<Part> = self.cfg.iter().filter_map(|c| c.layer.map(|l| l.part)).collect();
+                let part = Part::ALL.into_iter().find(|p| !used.contains(p)).unwrap_or(Part::Harmony);
+                self.add_layer(song, part, None); *wait = Some(0);
+            }
+            if self.cfg.len() == STEMS { ui.add(Label::new(dim("Extra parts that follow this song's chords and groove")).truncate()); }
+        });
+        let mut gone = None;
+        for i in STEMS..self.cfg.len() {
+            let c = &mut self.cfg[i];
+            let Some(mut l) = c.layer else { continue };
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if choose(ui, ("layer", i), l.part.role(), &mut c.inst, &mut self.find, 190.0) { *wait = Some(120) }
+                    ui.label(dim("plays"));
+                    let mut part = l.part;
+                    ComboBox::from_id_salt(("part", i)).width(200.0).selected_text(part.name()).show_ui(ui, |ui| for p in Part::ALL { ui.selectable_value(&mut part, p, p.name()).on_hover_text(p.blurb()); });
+                    ComboBox::from_id_salt(("place", i)).width(150.0).selected_text(l.place.name()).show_ui(ui, |ui| for p in Place::ALL { ui.selectable_value(&mut l.place, p, p.name()); });
+                    if part != l.part {
+                        l.part = part;
+                        if !instruments::for_role(part.role()).iter().any(|x| x.id == c.inst) { c.inst = suggest(song, part.role(), &[]) }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Remove").clicked() { gone = Some(i) }
+                        if matches!(l.part, Part::Ostinato | Part::Runs | Part::Stabs | Part::Beat | Part::Harmony | Part::Line) && ui.button("New pattern").on_hover_text("Generate this part again").clicked() { l.roll += 1 }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = ((ui.available_width() - 560.0) / 4.0).clamp(60.0, 130.0);
+                    for (n, k) in [("Volume", 0), ("Pan", 1), ("Space", 2), ("Brightness", 3)] {
+                        ui.label(dim(n).size(12.5));
+                        let (v, r, d, ms) = match k { 0 => (&mut c.vol, -24.0..=12.0, 0.0, 120), 1 => (&mut c.pan, -1.0..=1.0, 0.0, 120), 2 => (&mut c.space, 0.0..=1.0, 0.5, 120), _ => (&mut c.bright, 0.0..=1.0, 0.5, 350) };
+                        let x = ui.add(Slider::new(v, r).show_value(false).trailing_fill(k > 1)).on_hover_text("Double-click to reset");
+                        if x.double_clicked() { *v = d; *wait = Some(ms) } else if x.changed() { *wait = Some(ms) }
+                    }
+                    if !matches!(l.part.role(), Role::Drums | Role::Perc) {
+                        ui.label(dim("Octave").size(12.5));
+                        ui.add(DragValue::new(&mut l.octave).range(-3..=3).speed(0.03).custom_formatter(|v, _| if v == 0.0 { "0".into() } else { format!("{v:+.0}") }));
+                    }
+                    if latch(ui, "M", &mut c.mute, WARN, "Mute") | latch(ui, "S", &mut c.solo, STEM[4], "Solo") { *wait = Some(40) }
+                });
+            });
+            if c.layer != Some(l) { c.layer = Some(l); *wait = Some(150) }
+        }
+        if let Some(i) = gone { self.cfg.remove(i); *wait = Some(0) }
+    }
+
+    fn add_layer(&mut self, song: &Song, part: Part, inst: Option<String>) {
+        let inst = inst.unwrap_or_else(|| suggest(song, part.role(), &self.cfg));
+        let n = self.cfg.len() - STEMS;
+        self.cfg.push(TrackCfg { inst, pan: [0.3, -0.3, 0.5, -0.5][n % 4], layer: Some(Layer { part, octave: 0, place: Place::Everywhere, roll: 0 }), ..Default::default() });
+    }
+
+    /// Instrument files brought in by the user.
+    fn library(&mut self, ui: &mut Ui, song: &Arc<Song>, wait: &mut Option<u64>) {
+        ui.horizontal(|ui| {
+            ui.label(h("My instruments", 15.5));
+            let free = self.importing.is_none();
+            if ui.add_enabled(free, Button::new("Add files")).on_hover_text("SoundFont (SF2, SF3), SFZ, or single WAV, FLAC and OGG samples").clicked() { self.ask = Some(Ask::AddFiles) }
+            if ui.add_enabled(free, Button::new("Add a folder")).on_hover_text("A folder of samples becomes one instrument, or a drum kit when the files are named kick, snare and so on").clicked() { self.ask = Some(Ask::AddFolder) }
+            if !free { ui.spinner(); ui.label(dim("Reading")); }
+        });
+        let files = import::files();
+        let away = import::missing();
+        if files.is_empty() && away.is_empty() { ui.label(dim("Add SoundFonts, SFZ instruments or your own samples and they appear in every instrument list. You can also drop files on this window.")); return }
+        let all = import::all(); let mut gone = None; let mut add = None;
+        let name = |ui: &mut Ui, t: RichText, f: &std::path::Path| { ui.allocate_ui_with_layout(vec2(280.0, 26.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(280.0); ui.add(Label::new(t).truncate()).on_hover_text(f.display().to_string()) }); };
+        for (f, n) in &files {
+            ui.horizontal(|ui| {
+                let mine: Vec<&import::User> = all.iter().filter(|u| u.file == *f).collect();
+                let title = if *n == 1 { mine[0].name.clone() } else { format!("{}, {n} instruments", f.file_stem().unwrap_or_default().to_string_lossy()) };
+                name(ui, RichText::new(title), f);
+                if *n == 1 { if ui.button("Add as a part").clicked() { add = Some(mine[0].clone()) } }
+                else { ComboBox::from_id_salt(("addp", f)).width(180.0).height(420.0).selected_text("Add one as a part").show_ui(ui, |ui| for u in &mine { if ui.selectable_label(false, &u.name).clicked() { add = Some((*u).clone()) } }); }
+                if ui.button("Forget").on_hover_text("Take it out of the lists. The file stays where it is.").clicked() { gone = Some(f.clone()) }
+            });
+        }
+        for f in &away {
+            ui.horizontal(|ui| {
+                name(ui, dim(f.file_name().unwrap_or_default().to_string_lossy()), f);
+                ui.label(RichText::new("Not found").color(WARN));
+                if ui.button("Forget").on_hover_text("Stop looking for this file").clicked() { gone = Some(f.clone()) }
+            });
+        }
+        if let Some(u) = add { if self.cfg.len() < STEMS + 16 { self.add_layer(song, if u.kit || u.shot { Part::Beat } else { Part::Harmony }, Some(u.id)); *wait = Some(0) } }
+        if let Some(f) = gone {
+            import::remove(&f); if let Err(e) = import::remember(Some(&f)) { self.fail(format!("The list could not be saved: {e}")) }
+            if !heal(&mut self.cfg, song).is_empty() { *wait = Some(0) }
+        }
     }
 
     pub(super) fn vocals_tab(&mut self, ui: &mut Ui, song: &Arc<Song>) {

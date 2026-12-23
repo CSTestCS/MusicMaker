@@ -167,9 +167,8 @@ fn line(song: &Song, v: &[Sung], pitch: &[i32], cfg: &VoiceCfg, detune: f32, see
     fast_floats();
     let b = bank::get(cfg.singer);
     let mut r = Rng::new(seed);
-    let bs = song.beat_secs();
     let loose = 1.0 - cfg.tune;
-    let mut nt: Vec<Nt> = v.iter().zip(pitch).map(|(s, p)| { let j = 0.012 * loose * r.gauss(); Nt { t: (song.swing_beat(s.start) * bs) as f32 + j, end: (song.swing_beat(s.start + s.dur) * bs) as f32, p: *p as f32 + detune, vel: s.vel, fresh: s.syl.is_some() } }).collect();
+    let mut nt: Vec<Nt> = v.iter().zip(pitch).map(|(s, p)| { let j = 0.012 * loose * r.gauss(); Nt { t: song.onset(s.start) as f32 + j, end: song.onset(s.start + s.dur) as f32, p: *p as f32 + detune, vel: s.vel, fresh: s.syl.is_some() } }).collect();
     let segs = layout(b, v, &mut nt, cfg);
     let t0 = segs[0].a - 0.06;
     let t1 = segs.last().unwrap().b.max(nt.last().unwrap().end) + 0.12;
@@ -292,7 +291,7 @@ pub fn sing_cached(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize, cache: &
     let mut jobs = vec![];
     for (i, l) in sc.lines.iter().enumerate() {
         let seed = song.master ^ (i as u64 + 1) * 7919;
-        let hook = !hooks || song.sections[song.section_at(l[0].start + 0.01)].kind.is_hook();
+        let hook = !hooks || song.sections[song.section_at(l[l.len() - 1].start + 0.01)].kind.is_hook();
         let base: Vec<i32> = l.iter().map(|s| s.pitch + shift).collect();
         jobs.push(Job { v: l, p: base.clone(), det: 0.0, g: 1.0, pan: 0.0, delay: 0.0, seed });
         if cfg.double > 0.02 { for (k, s) in [(1u64, -1.0f32), (2, 1.0)] { jobs.push(Job { v: l, p: base.clone(), det: 0.07 * s, g: 0.55 * cfg.double, pan: 0.75 * s, delay: 0.011 + 0.008 * k as f32, seed: seed + k * 101 }) } }
@@ -301,7 +300,7 @@ pub fn sing_cached(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize, cache: &
     // The layer settings only change which lines are sung and how loudly, not how a line sounds.
     let lone = VoiceCfg { double: 0.0, harmony: 0.0, harmony_kind: 0, octave: 0, ..cfg.clone() };
     let bufs: Vec<(u64, std::sync::Arc<(f32, Vec<f32>)>)> = jobs.par_iter().map(|j| {
-        let key = crate::rng::hash_str(&format!("{:?}{:?}{}{}{lone:?}{}{}{}", j.v, j.p, j.det, j.seed, song.settings.bpm, song.swing, song.swing_8ths));
+        let key = crate::rng::hash_str(&format!("{:?}{:?}{}{}{lone:?}{}{}{}", j.v, j.p, j.det, j.seed, song.onset(j.v[0].start), j.v.iter().map(|s| song.onset(s.start + s.dur)).sum::<f64>(), song.swing_8ths));
         (key, cache.get(&key).cloned().unwrap_or_else(|| std::sync::Arc::new(line(song, j.v, &j.p, cfg, j.det, j.seed))))
     }).collect();
     *cache = bufs.iter().cloned().collect();

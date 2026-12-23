@@ -62,7 +62,7 @@ fn fit(song: &Song, p: &Phrase, len: f64, syls: &[Syl], line: usize) -> Vec<Sung
     let w = song.meter.weights();
     let wt = |b: f64| w[((b * 4.0).round() as usize) % w.len()];
     let end = p.start + len;
-    let min = (0.12 / song.beat_secs()).max(0.24);
+    let min = (0.12 / song.beat_len(p.start)).max(0.24);
     // Too few notes: use the breathing space, then divide the longest notes on the grid.
     let limit = 6.0 * syls.len() as f64;
     let mut guard = 0.0;
@@ -159,7 +159,7 @@ pub fn align(song: &Song, lyrics: &str) -> Score {
         let mut lines: Vec<Vec<Syl>> = pick.iter().flat_map(|p| st[*p].lines.iter()).map(|l| line_syls(l)).filter(|l| !l.is_empty()).collect();
         if lines.is_empty() { continue }
         let np = ph.len();
-        let rate = |n: usize, beats: f64| n as f64 / (beats * song.beat_secs());
+        let rate = |n: usize, beats: f64| n as f64 / (beats * song.beat_len(ph[0].start));
         // Pair up short lines when there are more lines than phrases.
         while lines.len() > np {
             let k = (0..lines.len() - 1).min_by_key(|i| lines[*i].len() + lines[i + 1].len()).unwrap();

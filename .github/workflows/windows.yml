@@ -38,6 +38,10 @@ jobs:
             ./mm-cli.exe 0 10 windows $f
             if ($LASTEXITCODE -ne 0 -or (Get-Item $f).Length -lt 200000) { throw "$f failed" }
           }
+          # Tempo changes, and a sample brought in by the user (the app's own OGG export will do).
+          $env:MM_TEMPO = "Dramatic"; $env:MM_ADD = "$pwd/a.ogg"
+          ./mm-cli.exe 0 3 windows b.ogg
+          if ($LASTEXITCODE -ne 0 -or (Get-Item b.ogg).Length -lt 200000) { throw "added instrument failed" }
       - name: Open the window
         shell: pwsh
         run: |
@@ -59,3 +63,4 @@ jobs:
           path: |
             window.png
             a.*
+            b.*

@@ -206,6 +206,13 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
     if style == Drum::None && song.sections.iter().any(|s| s.layers[6] > 0.0) { style = if c.f.energy > 0.0 { Drum::Orchestral } else { Drum::Sparse } }
     let sig = Sig { clap: r.chance(0.6), ride: r.chance(0.5), waltz: r.chance(0.5), aux: *r.pick(&[56, 37, 54, 75, 39]), euc: *r.pick(&[3, 5, 7, 5, 6, 9]), rot: r.below(16), kind: r.below(12) };
     let pats: Vec<Pat> = (0..3).map(|l| pattern(r, c, style, l, &sig)).collect();
+    // Change of feel: the beat drops to half time, or doubles, while the tempo stays put.
+    let backbeat = matches!(style, Drum::Rock | Drum::Funk | Drum::Soul | Drum::Metal | Drum::Breaks | Drum::Chip | Drum::Synthwave | Drum::Disco | Drum::BoomBap | Drum::Train) && c.meter == Meter::M44;
+    let half = pattern(r, c, Drum::HalfTime, 1, &sig);
+    let double = backbeat && c.bpm < 118.0 && r.chance(0.3);
+    let fast = if double { let mut p = pats[2].clone(); p.hits.retain(|h| h.1 != SN); for s in (2..32).step_by(4) { p.hit(s, SN, 0.85) } p } else { Pat::default() };
+    let feel: Vec<u8> = { let (a, b) = (r.chance(0.5), r.chance(0.12)); let lh = song.sections.iter().rposition(|s| s.kind.is_hook());
+        song.sections.iter().enumerate().map(|(i, s)| if !backbeat { 0 } else if a && matches!(s.kind, Kind::Bridge | Kind::Breakdown | Kind::Development) { 1 } else if b && Some(i) == lh { 1 } else if double && (Some(i) == lh || s.kind == Kind::Solo) { 2 } else { 0 }).collect() };
     let spb = c.meter.steps();
     let bb = c.meter.beats();
     let mut out: Vec<Note> = vec![];
@@ -231,7 +238,7 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
                 if !last { for st in (0..spb).step_by(4) { out.push(Note::new(b0 + st as f64 / 4.0, 0.2, K, 0.8)) } }
                 continue;
             }
-            for (st, note, vel) in &pats[lvl].hits {
+            for (st, note, vel) in match feel[si] { 1 => &half.hits, 2 => &fast.hits, _ => &pats[lvl].hits } {
                 if st / spb != bar % 2 { continue }
                 let st = st % spb;
                 if st >= cut && *note != K { continue }
@@ -283,7 +290,9 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
     song.formulas.push(Formula {
         module: M_GROOVE,
         headline: format!("{} in {}{}", if c.meter == Meter::M44 || matches!(style, Drum::None | Drum::Orchestral | Drum::Sparse) { drum_name(style) } else { match c.meter { Meter::M34 => "waltz groove", Meter::M68 => "rolling compound groove", _ => "odd-metre groove" } }, c.meter.name(), if song.swing > 0.01 { format!(", {:.0}% swing", 50.0 + 25.0 * song.swing) } else { ", straight".into() }),
-        detail: format!("Accent signature {grid} (shared by every part). Percussion: Euclid({}, {spb}) against Euclid({k2}, {spb}).", k1.min(spb)),
+        detail: format!("Accent signature {grid} (shared by every part). Percussion: Euclid({}, {spb}) against Euclid({k2}, {spb}).{}", k1.min(spb), {
+            let on = |k: u8| song.sections.iter().zip(&feel).filter(|(s, f)| **f == k && s.layers[6] > 0.0).map(|(s, _)| s.label.to_lowercase()).collect::<Vec<_>>().join(", ");
+            let (h, d) = (on(1), on(2)); format!("{}{}", if h.is_empty() { String::new() } else { format!(" Half-time feel in {h}.") }, if d.is_empty() { String::new() } else { format!(" Double-time feel in {d}.") }) }),
     });
     kicks
 }

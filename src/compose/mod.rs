@@ -6,11 +6,14 @@ pub mod form;
 pub mod groove;
 pub mod harmony;
 pub mod melody;
+pub mod layer;
 pub mod profile;
+pub mod tempo;
 
 use crate::rng::{hash_str, Rng};
 use crate::theory::*;
 use profile::*;
+use tempo::{TempoMap, TempoPlan};
 use serde::{Deserialize, Serialize};
 
 pub const MODULES: [&str; 7] = ["Form", "Harmony", "Groove", "Melody", "Bass", "Accompaniment", "Arrangement"];
@@ -48,10 +51,15 @@ pub struct Settings {
     /// Target length in seconds; None uses the function's typical length.
     pub length: Option<u32>,
     pub rolls: [u32; 7],
+    pub tempo: TempoPlan,
+    /// Lean into the next tempo during the last bar of a section.
+    pub tempo_glide: bool,
+    /// Tempos set by hand, by section number.
+    pub section_bpm: tempo::Edits,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { genre: 0, function: 0, bpm: 112.0, seed: "first-light".into(), key: None, mode: None, length: None, rolls: [0; 7] }
+        Settings { genre: 0, function: 0, bpm: 112.0, seed: "first-light".into(), key: None, mode: None, length: None, rolls: [0; 7], tempo: TempoPlan::Auto, tempo_glide: true, section_bpm: Default::default() }
     }
 }
 
@@ -115,7 +123,14 @@ pub struct Section {
     /// Which repeat of its material this is (0 = first time).
     pub pass: usize,
     pub layers: [f32; 8],
+    /// Layers that wait until the second half of the section.
+    pub late: [bool; 8],
+    /// Beats of silence from the band at the end of the section.
+    pub stop: f64,
+    /// Loudness change across the section, as a fraction.
+    pub swell: f32,
     pub last: bool,
+    pub bpm: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -183,6 +198,7 @@ pub struct Song {
     pub formulas: Vec<Formula>,
     pub ending: Ending,
     pub total_beats: f64,
+    pub tempo: TempoMap,
     pub suggested: [String; 8],
 }
 
@@ -190,8 +206,20 @@ impl Song {
     pub fn genre(&self) -> &'static Genre { &GENRES[self.settings.genre] }
     pub fn function(&self) -> &'static Function { &FUNCTIONS[self.settings.function] }
     pub fn bar_beats(&self) -> f64 { self.meter.beats() }
-    pub fn beat_secs(&self) -> f64 { 60.0 / self.settings.bpm as f64 }
-    pub fn duration_secs(&self) -> f64 { self.total_beats * self.beat_secs() }
+    /// Seconds from the start to a beat, following every tempo change.
+    pub fn secs(&self, beat: f64) -> f64 { self.tempo.secs(beat) }
+    /// The beat sounding at a time in seconds.
+    pub fn beat(&self, secs: f64) -> f64 { self.tempo.beat(secs) }
+    /// Length of one beat at a position.
+    pub fn beat_len(&self, beat: f64) -> f64 { 60.0 / self.tempo.bpm(beat) }
+    /// When a written note position really sounds, with swing.
+    pub fn onset(&self, beat: f64) -> f64 { self.secs(self.swing_beat(beat)) }
+    /// "120", or "96–124" when sections differ.
+    pub fn bpm_text(&self) -> String {
+        let (a, b) = self.sections.iter().fold((f32::MAX, 0.0f32), |a, s| (a.0.min(s.bpm), a.1.max(s.bpm)));
+        if b.round() > a.round() { format!("{a:.0}–{b:.0}") } else { format!("{b:.0}") }
+    }
+    pub fn duration_secs(&self) -> f64 { self.secs(self.total_beats) }
     pub fn key_name(&self) -> String { format!("{} {}", NOTE_NAMES[self.key as usize], self.mode.name()) }
     pub fn chord_at(&self, beat: f64) -> &ChordEv {
         let i = self.chords.partition_point(|c| c.start <= beat + 1e-6);
@@ -281,7 +309,7 @@ pub fn compose(st: &Settings) -> Song {
 
     let mut formulas = Vec::new();
     let mut fr = rng(M_FORM);
-    let (mut sections, ending) = form::build(&mut fr, &ctx, st.length.unwrap_or(f.secs), &mut formulas);
+    let (mut sections, ending, cumulative) = form::build(&mut fr, &ctx, st.length.unwrap_or(f.secs), &mut formulas);
     let mut chords = harmony::build(&mut hr, &ctx, &mut sections, ending, &mut formulas);
     let bars: usize = sections.iter().map(|s| s.bars).sum();
     // The final chord rings for one extra bar (two for a grand ending) unless the piece loops or fades.
@@ -302,11 +330,12 @@ pub fn compose(st: &Settings) -> Song {
     let v = voice_lead(&chords.iter().map(|c| c.chord.clone()).collect::<Vec<_>>(), &chords.iter().map(|c| c.key).collect::<Vec<_>>(), centre, nv, g.strict_voices);
     for (c, v) in chords.iter_mut().zip(v) { c.voicing = v }
 
-    form::arrange(&mut rng(M_ARRANGE), &ctx, &mut sections, &mut formulas);
+    let tempo = tempo::plan(&mut Rng::stream(master, "tempo", st.rolls[M_FORM]), &ctx, st, &mut sections, ending, total, &mut formulas);
+    form::arrange(&mut rng(M_ARRANGE), &ctx, &mut sections, cumulative, &mut formulas);
 
     let mut song = Song {
         settings: st.clone(), title: String::new(), master, dna: dna.clone(), key, mode, meter, swing, swing_8ths, sections, chords,
-        phrases: vec![], tracks: Default::default(), fx: vec![], formulas, ending, total_beats: total, suggested: Default::default(),
+        phrases: vec![], tracks: Default::default(), fx: vec![], formulas, ending, total_beats: total, tempo, suggested: Default::default(),
     };
     song.title = title(&mut Rng::stream(master, "title", 0), mode, f.energy);
     let mut mr = rng(M_MELODY);
@@ -318,6 +347,7 @@ pub fn compose(st: &Settings) -> Song {
     accomp::pad(&mut ar, &ctx, &mut song);
     accomp::arp(&mut ar, &ctx, &mut song);
     melody::counter(&mut mr, &ctx, &mut song);
+    form::shape(&mut song);
     form::effects(&mut song);
     for t in song.tracks.iter_mut() {
         t.retain(|n| n.dur > 0.0 && n.start < total);

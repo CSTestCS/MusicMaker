@@ -18,6 +18,12 @@ fn template(r: &mut Rng, c: &Ctx) -> (Vec<Kind>, String) {
                     (&[Intro, Theme, Solo, Interlude, Solo, Theme, Tag], "head - solo - interlude - solo - head", 2.0),
                 ]);
             }
+            if matches!(g, "Country / Folk" | "Blues" | "Reggae" | "Metal") && r.chance(0.3) {
+                return pick(r, &[
+                    (&[Intro, Verse, Verse, Interlude, Verse, Verse, Tag], "strophic, every verse closing on the refrain", 2.0),
+                    (&[Verse, Verse, Solo, Verse, Solo, Verse, Outro], "strophic with instrumental answers", 2.0),
+                ]);
+            }
             if matches!(g, "Classical" | "Ambient" | "Cinematic") && r.chance(0.8) {
                 return pick(r, &[
                     (&[Theme, Theme, Development, Theme, Tag], "ternary A A B A", 3.0),
@@ -25,6 +31,7 @@ fn template(r: &mut Rng, c: &Ctx) -> (Vec<Kind>, String) {
                     (&[Intro, Theme, Bridge, Development, Climax, Theme, Outro], "sonata-like arch", 2.0),
                     (&[Theme, Theme, Bridge, Bridge, Tag], "binary A A B B", 1.5),
                     (&[Theme, Theme, Theme, Climax, Outro], "theme and variations", 1.5),
+                    (&[Intro, Theme, Theme, Development, Climax, Climax], "cumulative form, every pass adds a layer", 1.8),
                 ]);
             }
             pick(r, &[
@@ -36,6 +43,9 @@ fn template(r: &mut Rng, c: &Ctx) -> (Vec<Kind>, String) {
                 (&[Intro, Verse, PreChorus, Chorus, PostChorus, Verse, PreChorus, Chorus, PostChorus, Bridge, Chorus, PostChorus], "post-chorus hook form", 2.5),
                 (&[Verse, Chorus, Interlude, Verse, Chorus, Bridge, Solo, Chorus, Outro], "straight in, long middle section", 2.0),
                 (&[Intro, Chorus, Verse, Interlude, Verse, Chorus, Breakdown, Chorus, Tag], "chorus first, late breakdown", 1.5),
+                (&[Intro, Verse, Chorus, Verse, Chorus, Bridge, Climax], "terminally climactic, a new finale crowns the song", 2.2),
+                (&[Verse, PreChorus, Chorus, Verse, PreChorus, Chorus, Interlude, Climax, Climax], "terminally climactic with a long finale", 1.3),
+                (&[Intro, Verse, Verse, Chorus, Chorus, Climax, Outro], "cumulative form, every pass adds a layer", 1.3),
             ])
         }
         FormKind::Dance => pick(r, &[
@@ -44,6 +54,7 @@ fn template(r: &mut Rng, c: &Ctx) -> (Vec<Kind>, String) {
             (&[Intro, Drop, Verse, Build, Drop, Breakdown, Build, Drop, Outro], "early drop", 2.0),
             (&[Intro, Verse, Verse, Drop, Interlude, Breakdown, Drop, Outro], "groove form without risers", 2.0),
             (&[Intro, Breakdown, Build, Drop, Verse, Breakdown, Build, Drop, Drop, Outro], "melodic opening", 2.0),
+            (&[Intro, Verse, Theme, Verse, Theme, Drop, Drop, Outro], "cumulative form, every pass adds a layer", 1.5),
         ]),
         FormKind::Film => pick(r, &[
             (&[Intro, Theme, Development, Climax, Resolution], "slow burn", 3.0),
@@ -51,6 +62,7 @@ fn template(r: &mut Rng, c: &Ctx) -> (Vec<Kind>, String) {
             (&[Intro, Theme, Bridge, Theme, Development, Climax, Outro], "arch with reprise", 2.5),
             (&[Climax, Breakdown, Theme, Development, Climax, Resolution], "in medias res", 1.5),
             (&[Intro, Development, Theme, Development, Climax, Theme, Outro], "question then answer", 2.0),
+            (&[Theme, Theme, Development, Climax, Climax, Resolution], "cumulative form, every pass adds a layer", 1.8),
         ]),
         FormKind::Loop => pick(r, &[
             (&[Theme, Theme, Bridge, Theme], "A A B A loop", 3.0),
@@ -58,6 +70,7 @@ fn template(r: &mut Rng, c: &Ctx) -> (Vec<Kind>, String) {
             (&[Theme, Bridge, Theme, Development, Climax], "A B A C D loop", 2.5),
             (&[Verse, Theme, Theme, Breakdown, Theme], "loop with quiet lap", 2.0),
             (&[Theme, Climax, Bridge, Climax], "battle loop", 1.5),
+            (&[Theme, Bridge, Theme, Development, Bridge, Theme], "arch loop A B A C B A", 1.5),
         ]),
         FormKind::Trailer => pick(r, &[
             (&[Intro, Theme, Development, Climax], "three-act rise", 3.0),
@@ -114,8 +127,10 @@ fn material(k: Kind, r: &mut Rng) -> usize {
     }
 }
 
-pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Section>, Ending) {
+pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Section>, Ending, bool) {
     let (mut kinds, name) = template(r, c);
+    let cumulative = name.starts_with("cumulative");
+    let finale = name.starts_with("terminally");
     let mut twists: Vec<&str> = vec![];
     // Seeded mutations of the template.
     let has = |k: &[Kind], x: Kind| k.contains(&x);
@@ -148,28 +163,48 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         }
         let p = 1 + r.below(kinds.len() - 2);
         if kinds[p].is_hook() && kinds.iter().filter(|k| k.is_hook()).count() <= 1 { continue }
+        // The finale is the point of the form.
+        if finale && kinds[p] == Climax && kinds.iter().filter(|k| **k == Climax).count() <= 1 { continue }
         kinds.remove(p);
     }
     while tot(&kinds, unit) < target_bars * 0.8 && guard < 40 {
         guard += 1;
-        let body: Vec<Kind> = kinds.iter().cloned().filter(|k| !matches!(k, Intro | Outro | Tag | Resolution)).collect();
+        // Songs that build towards an ending grow before it, all others after their last full section.
+        let builds = c.f.form == FormKind::Song && (finale || cumulative);
+        let body: Vec<Kind> = kinds.iter().cloned().filter(|k| !matches!(k, Intro | Outro | Tag | Resolution) && !(builds && *k == Climax)).collect();
+        if body.is_empty() { break }
         let n = body.len().min(3);
         let s = r.below(body.len() - n + 1);
-        let at = kinds.iter().rposition(|k| !matches!(k, Outro | Tag | Resolution)).map_or(kinds.len(), |p| p + 1);
-        for (i, k) in body[s..s + n].iter().enumerate() { kinds.insert(at + i, *k) }
+        let at = if builds { kinds.iter().position(|k| *k == Climax) } else { None }.unwrap_or_else(|| kinds.iter().rposition(|k| !matches!(k, Outro | Tag | Resolution)).map_or(kinds.len(), |p| p + 1));
+        // A lead-in or a breather only makes sense when something follows it.
+        let mut add = body[s..s + n].to_vec();
+        while !builds && add.last().map_or(false, |k| matches!(k, PreChorus | Build | Breakdown | Interlude)) { add.pop(); }
+        for (i, k) in add.into_iter().enumerate() { kinds.insert(at + i, k) }
     }
+    // Lead-ins that lost their hook go too.
+    let lone = |k: &[Kind], i: usize| matches!(k[i], PreChorus | Build) && !k.get(i + 1).map_or(false, |x| x.is_hook() || *x == Build);
+    if c.f.form != FormKind::Loop { while let Some(i) = (0..kinds.len()).find(|i| lone(&kinds, *i)).filter(|_| kinds.len() > 2) { kinds.remove(i); } }
     let mut sections: Vec<Section> = vec![];
     let mut counts = std::collections::HashMap::new();
     let mut passes = std::collections::HashMap::new();
     let n = kinds.len();
     let odd = r.chance(0.08 + 0.22 * c.dna.adventure) && !blues && !matches!(c.f.form, FormKind::Dance | FormKind::Short | FormKind::Jingle);
+    // A second verse at half length keeps things moving; a last hook at double length pays them off.
+    let telescope = c.f.form == FormKind::Song && unit >= 16 && !blues && r.chance(0.35);
+    let payoff = matches!(c.f.form, FormKind::Song | FormKind::Dance) && unit <= 16 && !blues && !finale && r.chance(0.3);
+    let last_hook = kinds.iter().rposition(|k| k.is_hook());
+    let second_verse = kinds.iter().enumerate().filter(|x| *x.1 == Verse).nth(1).map(|x| x.0).filter(|i| kinds[i - 1] != Verse);
+    if telescope && second_verse.is_some() { twists.push("shortened second verse") }
+    if payoff && last_hook.map_or(false, |h| h > 2) { twists.push("double-length last hook") }
     let mut bar = 0;
     for (i, k) in kinds.iter().enumerate() {
         let mut bars = ((rel(*k) * unit as f32) as usize).max(2);
         if blues && matches!(k, Intro | Outro | Tag | Interlude) { bars = 4 }
         if bars % 2 == 1 { bars += 1 }
         if odd && matches!(k, Bridge | Interlude | Tag | Development | Intro) && bars >= 4 { bars += 2 }
-        let mat = material(*k, r);
+        if telescope && second_verse == Some(i) { bars = (bars / 2).max(4) }
+        if payoff && last_hook == Some(i) && i > 2 { bars *= 2 }
+        let mat = if finale && *k == Climax { 8 } else { material(*k, r) };
         let pass = { let e = passes.entry((mat, k.is_hook())).or_insert(0usize); *e += 1; *e - 1 };
         let num = { let e = counts.entry(*k).or_insert(0); *e += 1; *e };
         let arc = i as f32 / (n.max(2) - 1) as f32;
@@ -178,10 +213,18 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         if c.f.form == FormKind::Trailer { e += arc * 0.15 }
         let many = kinds.iter().filter(|x| *x == k).count() > 1;
         sections.push(Section {
-            kind: *k, label: if many { format!("{} {num}", k.name()) } else { k.name().to_string() }, start_bar: bar, bars,
-            energy: e.clamp(0.08, 1.0), material: mat, key_shift: 0, pass, layers: [0.0; 8], last: i == n - 1,
+            kind: *k, label: { let n = if mat == 8 { "Finale" } else { k.name() }; if many { format!("{n} {num}") } else { n.to_string() } }, start_bar: bar, bars,
+            energy: e.clamp(0.08, 1.0), material: mat, key_shift: 0, pass, layers: [0.0; 8], late: [false; 8], stop: 0.0, swell: 0.0, last: i == n - 1, bpm: c.bpm,
         });
         bar += bars;
+    }
+    // The last hook is the summit: earlier peaks are held back so that it can arrive.
+    if !matches!(c.f.form, FormKind::Loop | FormKind::Bed | FormKind::Drift) {
+        if let Some(h) = last_hook.filter(|h| *h > 0) {
+            let top = sections.iter().map(|s| s.energy).fold(0.0, f32::max).max(0.6);
+            sections[h].energy = top;
+            for s in sections[..h].iter_mut() { s.energy = s.energy.min(top - 0.05 - 0.07 * c.dna.drama) }
+        }
     }
     let ending = r.weighted(c.f.endings);
     let sk: Vec<String> = sections.iter().map(|s| format!("{} ({})", s.label, s.bars)).collect();
@@ -190,11 +233,11 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         module: M_FORM, headline: format!("{name}, {bar} bars of {}", c.meter.name()),
         detail: format!("{}.{tw} Ending: {}.", sk.join("  →  "), match ending { Ending::Big => "grand final chord", Ending::Cadence => "resolved cadence", Ending::Fade => "fade-out", Ending::Loop => "seamless loop", Ending::Sting => "short final hit" }),
     });
-    (sections, ending)
+    (sections, ending, cumulative)
 }
 
 /// Decide which layers sound in each section. Energy opens layers in a seeded order.
-pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], out: &mut Vec<Formula>) {
+pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], cumulative: bool, out: &mut Vec<Formula>) {
     // threshold at which a layer enters; seed shuffles the texture
     let g = c.g;
     let mut th = [0.38f32, 0.72, 0.24, 0.5, 0.55, 0.36, 0.42, 0.7];
@@ -250,13 +293,92 @@ pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], out: &mut Vec<For
         if c.f.drums < 0.4 { s.layers[6] *= 0.6 }
         s.layers[0] *= 0.8 + 0.2 * c.f.melody.min(1.0);
     }
+    let mut told: Vec<String> = vec![];
+    let hooks: Vec<usize> = (0..n).filter(|i| sections[*i].kind.is_hook()).collect();
+    // Hold something back the first time the hook is heard, and bring everything to the last one.
+    if hooks.len() >= 2 {
+        let spare: Vec<usize> = [1usize, 4, 7, 3].into_iter().filter(|l| present[*l] && sections[hooks[0]].layers[*l] > 0.0).collect();
+        if !spare.is_empty() && r.chance(0.7) {
+            let l = *r.pick(&spare);
+            sections[hooks[0]].layers[l] = 0.0;
+            told.push(format!("the first hook goes without the {}", ROLES[l].name().to_lowercase()));
+        }
+        let h = *hooks.last().unwrap();
+        for l in 1..8 { if present[l] && !(l == 6 && c.f.drums < 0.4) { sections[h].layers[l] = sections[h].layers[l].max(0.85) } }
+        if hooks.len() > 1 { told.push("the last hook uses every layer".into()) }
+    }
+    if cumulative {
+        // One more layer with every section until the peak.
+        let mut order: Vec<usize> = [5usize, 2, 3, 6, 4, 1, 7].into_iter().filter(|l| present[*l]).collect();
+        let k = order.len(); if k > 3 { r.shuffle(&mut order[..k - 1]) }
+        let peak = sections.iter().rposition(|s| s.kind.is_hook()).unwrap_or(n - 1).max(1);
+        for i in 0..=peak {
+            let open = 2 + (k.saturating_sub(2)) * i / peak;
+            for (j, l) in order.iter().enumerate() { sections[i].layers[*l] = if j < open { sections[i].layers[*l].max(0.6 + 0.35 * i as f32 / peak as f32) } else { 0.0 } }
+            if !order[..open.min(k)].iter().any(|l| matches!(l, 2 | 3 | 4)) { sections[i].layers[2] = 0.6 }
+        }
+        told.push(format!("layers pile up in the order {}", order.iter().map(|l| ROLES[*l].name().to_lowercase()).collect::<Vec<_>>().join(", ")));
+    }
+    // Long sections grow from within: one layer waits for the second half.
+    let grow = r.chance(0.65);
+    let mut grew = false;
+    for s in sections.iter_mut().filter(|s| s.bars >= 8 && !s.kind.is_hook()) {
+        let can: Vec<usize> = [7usize, 4, 1, 3, 6, 5].into_iter().filter(|l| s.layers[*l] > 0.0).collect();
+        let sounding = s.layers.iter().filter(|x| **x > 0.0).count();
+        if grow && sounding > 3 && !can.is_empty() && r.chance(0.7) { let l = can[r.below(can.len().min(3))]; if [2, 3, 4].iter().any(|x| *x != l && s.layers[*x] > 0.0) { s.late[l] = true; grew = true } }
+    }
+    if grew { told.push("long sections gain a layer half way".into()) }
+    // A breath before a hook makes the arrival land.
+    let stop_p = if matches!(c.f.form, FormKind::Bed | FormKind::Drift) || c.f.drums < 0.4 { 0.0 } else { 0.2 + 0.45 * c.dna.drama };
+    let gap = *r.pick(&[1.0, 1.0, 2.0, c.meter.beats()]);
+    let mut stops = 0;
+    for i in 1..n {
+        if sections[i].kind.is_hook() && !sections[i - 1].kind.is_hook() && sections[i - 1].bars >= 4 && r.chance(stop_p) { sections[i - 1].stop = gap; stops += 1 }
+    }
+    if stops > 0 { told.push(format!("the band stops for {} before {}", if gap >= c.meter.beats() { "a bar".into() } else { format!("{gap:.0} beat{}", if gap > 1.0 { "s" } else { "" }) }, if stops > 1 { "hooks" } else { "a hook" })) }
+    // Loudness moves inside sections too.
+    for i in 0..n {
+        let rise = sections.get(i + 1).map_or(-0.15, |x| x.energy - sections[i].energy);
+        sections[i].swell = match sections[i].kind { PreChorus | Build => 0.28, Development => 0.22, Outro | Resolution => -0.2, k if k.is_hook() => 0.05, _ => (rise * 0.4).clamp(-0.12, 0.18) } * (0.6 + 0.8 * c.dna.drama);
+    }
     let names: Vec<&str> = ROLES.iter().enumerate().filter(|(i, _)| present[*i]).map(|(_, r)| r.name()).collect();
     out.push(Formula {
         module: M_ARRANGE,
         headline: format!("{} layers, opened by {}", names.len(), ROLES[opener].name().to_lowercase()),
-        detail: format!("Layers enter when section energy passes their threshold. In use: {}. On repeats: {}.", names.join(", "),
-            ["toggle the arpeggio", "add percussion", "add the counter-melody", "keep the texture"][device]),
+        detail: format!("Layers enter when section energy passes their threshold. In use: {}. On repeats: {}.{}", names.join(", "),
+            ["toggle the arpeggio", "add percussion", "add the counter-melody", "keep the texture"][device],
+            if told.is_empty() { String::new() } else { let t = told.join("; "); format!(" {}{}.", t[..1].to_uppercase(), &t[1..]) }),
     });
+}
+
+/// Applies what `arrange` planned inside sections: late entries, stops and swells.
+fn shape_note(s: &Section, bb: f64, l: usize, n: &mut Note) -> bool {
+    let (a, len) = (s.start_bar as f64 * bb, s.bars as f64 * bb);
+    let x = n.start - a;
+    if s.late[l] && x < (s.bars / 2) as f64 * bb - 0.01 { return false }
+    if s.stop > 0.0 && l >= 2 {
+        if x >= len - s.stop - 0.01 { return false }
+        if x + n.dur > len - s.stop { n.dur = len - s.stop - x }
+    }
+    n.vel *= 1.0 + s.swell * ((x / len) as f32 - 0.5);
+    true
+}
+pub fn shape(song: &mut Song) {
+    let bb = song.bar_beats();
+    let end = song.sections.last().map_or(0.0, |s| (s.start_bar + s.bars) as f64 * bb);
+    let secs = song.sections.clone();
+    for (l, t) in song.tracks.iter_mut().enumerate() {
+        t.retain_mut(|n| {
+            if n.start >= end - 1e-6 { return true }
+            let bar = (n.start / bb + 1e-6) as usize;
+            let i = secs.iter().rposition(|s| s.start_bar <= bar).unwrap_or(0);
+            shape_note(&secs[i], bb, l, n)
+        });
+    }
+    // The first beat after a stop is marked by the whole band.
+    if !song.tracks[6].is_empty() {
+        for i in 1..secs.len() { if secs[i - 1].stop > 0.0 && secs[i].layers[6] > 0.0 { let at = secs[i].start_bar as f64 * bb; if !song.tracks[6].iter().any(|n| (n.start - at).abs() < 0.01 && n.pitch == 49) { song.tracks[6].push(Note::new(at, 1.0, 49, 0.7)) } } }
+    }
 }
 
 pub fn effects(song: &mut Song) {

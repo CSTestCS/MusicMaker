@@ -1,6 +1,7 @@
 //! Sound: instruments, effects, stems and the master mix.
 pub mod drums;
 pub mod fx;
+pub mod import;
 pub mod instruments;
 pub mod mix;
 pub mod sampler;

@@ -18,14 +18,14 @@ pub struct Scene { pub title: String, pub sub: String, pub hue: f32, pub section
 
 impl Scene {
     pub fn new(song: &Song, title: &str, score: &Score) -> Scene {
-        let bs = song.beat_secs(); let bar = song.bar_beats() * bs;
+        let bar = |b: usize| song.secs(b as f64 * song.bar_beats()) as f32;
         let lines = score.lines.iter().map(|l| {
             let mut s = String::new();
             for n in l { if let Some(y) = &n.syl { if y.word_start && !s.is_empty() { s.push(' ') } s.push_str(&y.text) } }
-            ((l[0].start * bs) as f32 - 0.2, ((l.last().unwrap().start + l.last().unwrap().dur) * bs) as f32 + 0.25, s)
+            (song.secs(l[0].start) as f32 - 0.2, song.secs(l.last().unwrap().start + l.last().unwrap().dur) as f32 + 0.25, s)
         }).collect();
-        Scene { title: title.into(), sub: format!("{}  ·  {}  ·  {:.0} BPM", song.genre().name, song.key_name(), song.settings.bpm), hue: ((song.key * 7) % 12) as f32 / 12.0,
-            sections: song.sections.iter().map(|s| ((s.start_bar as f64 * bar) as f32, (s.bars as f64 * bar) as f32, s.label.clone(), s.energy)).collect(), lines, secs: song.duration_secs() as f32 }
+        Scene { title: title.into(), sub: format!("{}  ·  {}  ·  {} BPM", song.genre().name, song.key_name(), song.bpm_text()), hue: ((song.key * 7) % 12) as f32 / 12.0,
+            sections: song.sections.iter().map(|s| (bar(s.start_bar), bar(s.start_bar + s.bars) - bar(s.start_bar), s.label.clone(), s.energy)).collect(), lines, secs: song.duration_secs() as f32 }
     }
 }
 

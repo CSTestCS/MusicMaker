@@ -1,7 +1,7 @@
 //! Renders each track to a stem, balances stems by measured loudness and masters the mix.
 
 use super::*;
-use crate::compose::{Fx, Kind, Note, Role, Song, ROLES};
+use crate::compose::{layer::{self, Layer}, Fx, Kind, Note, Role, Song, ROLES};
 use crate::compose::profile::Ending;
 use crate::rng::Rng;
 use rayon::prelude::*;
@@ -15,10 +15,26 @@ pub const VOX: usize = 9;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct TrackCfg { pub inst: String, pub vol: f32, pub pan: f32, pub mute: bool, pub solo: bool, pub space: f32, pub bright: f32 }
-impl Default for TrackCfg { fn default() -> Self { TrackCfg { inst: String::new(), vol: 0.0, pan: 0.0, mute: false, solo: false, space: 0.5, bright: 0.5 } } }
+pub struct TrackCfg { pub inst: String, pub vol: f32, pub pan: f32, pub mute: bool, pub solo: bool, pub space: f32, pub bright: f32,
+    /// Set for parts the user added on top of the ten fixed ones.
+    #[serde(skip_serializing_if = "Option::is_none")] pub layer: Option<Layer> }
+impl Default for TrackCfg { fn default() -> Self { TrackCfg { inst: String::new(), vol: 0.0, pan: 0.0, mute: false, solo: false, space: 0.5, bright: 0.5, layer: None } } }
 
 pub fn stem_name(i: usize) -> &'static str { match i { FX => "Transitions", VOX => "Vocals", i => ROLES[i].name() } }
+
+/// Which fixed stem a mixer strip behaves like.
+fn kin(i: usize, c: &TrackCfg) -> usize { c.layer.as_ref().map_or(i.min(VOX), |l| ROLES.iter().position(|r| *r == l.part.role()).unwrap()) }
+
+/// Swap instruments that are no longer available for the suggested ones; returns the names that were missing.
+pub fn heal(cfg: &mut [TrackCfg], song: &Song) -> Vec<String> {
+    let mut lost = vec![];
+    for i in 0..cfg.len() {
+        let k = kin(i, &cfg[i]); if k >= 8 || instruments::exists(&cfg[i].inst) { continue }
+        if !cfg[i].inst.is_empty() { let n = import::file_of(&cfg[i].inst).and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or(cfg[i].inst.clone()); if !lost.contains(&n) { lost.push(n) } }
+        cfg[i].inst = song.suggested[k].clone();
+    }
+    lost
+}
 
 /// Default mixer for a new song.
 pub fn defaults(song: &Song) -> Vec<TrackCfg> {
@@ -49,14 +65,13 @@ pub fn song_len(song: &Song) -> usize { ((song.duration_secs() as f32 + tail_sec
 
 struct Placed { at: f32, secs: f32, n: Note }
 
-fn place(song: &Song, notes: &[Note], role: usize) -> Vec<Placed> {
-    let bs = song.beat_secs();
+fn place(song: &Song, notes: &[Note], role: usize, id: usize) -> Vec<Placed> {
     let hum = song.genre().human;
-    let mut r = Rng::stream(song.master, "human", role as u32);
+    let mut r = Rng::stream(song.master, "human", id as u32);
     // The rhythm section stays tight; melodies lean back a little.
     let (jit, lag) = match role { 5 => (0.004, 0.0), 6 | 7 => (0.0035, 0.0), 0 | 1 => (0.009, 0.004), _ => (0.007, 0.002) };
     notes.iter().map(|n| {
-        let a = song.swing_beat(n.start) * bs; let b = song.swing_beat(n.start + n.dur) * bs;
+        let a = song.onset(n.start); let b = song.onset(n.start + n.dur);
         let mut m = *n;
         m.vel = (n.vel * (1.0 + 0.09 * hum * r.gauss())).clamp(0.05, 1.0);
         Placed { at: (a as f32 + hum * (lag + jit * r.gauss())).max(0.0), secs: ((b - a) as f32).max(0.03), n: m }
@@ -74,7 +89,8 @@ fn drum_track(song: &Song, id: &str, ps: &[Placed], out: &mut Buf) {
     let synth = drums::is_synth_kit(id);
     let orch = matches!(id, "perc_orch" | "kit_orch");
     let preset = match id { "perc_world" => "kit_standard", "perc_orch" => "kit_orch", "kit_taiko" => "taiko", o => o };
-    if !synth { sampler::preload(preset); if orch { sampler::preload("taiko") } }
+    if !synth { sampler::preload(preset, &[]); if orch { sampler::preload("taiko", &[]) } }
+    let shot = import::get(id).filter(|u| !u.kit).map(|_| instruments::get(id)).map(|x| (x.lo + x.hi) / 2);
     let key = song.key;
     let kind = |note: i32| -> (&str, i32) {
         if id == "kit_taiko" { return ("taiko", match note { 35 | 36 => 48, 38 | 40 => 60, 41 | 43 => 50, 45 | 47 => 53, 48 | 50 => 57, 42 | 44 | 46 => 72, _ => 65 }) }
@@ -91,7 +107,7 @@ fn drum_track(song: &Song, id: &str, ps: &[Placed], out: &mut Buf) {
     let all = keys.clone();
     keys.sort(); keys.dedup();
     let cache: HashMap<_, Buf> = keys.par_iter().map(|k| {
-        let b = if synth { drums::render(id, k.0, k.2) } else { let (pr, n) = kind(k.0); sampler::render(pr, &Note::new(0.0, 1.0, n, (k.1 as f32 + 0.6) / 7.0), 1.0, true, 1.0) };
+        let b = if synth { drums::render(id, k.0, k.2) } else { let (pr, n) = kind(k.0); let Some(n) = shot.or_else(|| if pr == preset && !orch && id != "kit_taiko" { sampler::drum_key(pr, n) } else { Some(n) }) else { return (*k, Buf::default()) }; sampler::render(pr, &Note::new(0.0, 1.0, n, (k.1 as f32 + 0.6) / 7.0), 1.0, true, 1.0) };
         (*k, b)
     }).collect();
     let mut open: Option<usize> = None;
@@ -117,15 +133,17 @@ pub fn render_stem(song: &Song, i: usize, cfg: &TrackCfg, sung: &[(f64, f64)]) -
     let mut out = Buf::new(song_len(song));
     let bright = 2f32.powf((cfg.bright - 0.5) * 2.4);
     if i == FX { effects(song, &mut out); return Stem::pack(&out, 0.5) }
-    let mut notes = song.tracks[i].clone();
-    if i == 0 && !sung.is_empty() {
+    let role = kin(i, cfg);
+    let mut notes = cfg.layer.as_ref().map_or_else(|| song.tracks[i].clone(), |l| layer::notes(song, l));
+    if role == 0 && !sung.is_empty() {
         // The singer takes over the lead where there are lyrics.
         notes.retain(|n| !sung.iter().any(|(a, b)| n.start >= *a - 0.01 && n.start < *b));
     }
     if notes.is_empty() { return Stem::pack(&out, 0.0) }
+    let id = i; let i = role;
     let role = ROLES[i];
     if matches!(role, Role::Drums | Role::Perc) {
-        drum_track(song, &cfg.inst, &place(song, &notes, i), &mut out);
+        drum_track(song, &cfg.inst, &place(song, &notes, i, id), &mut out);
     } else {
         let inst = instruments::get(&cfg.inst);
         // Shift whole tracks by octaves into the instrument's range, then fold stragglers.
@@ -135,14 +153,14 @@ pub fn render_stem(song: &Song, i: usize, cfg: &TrackCfg, sung: &[(f64, f64)]) -
             while n.pitch < inst.lo { n.pitch += 12 } while n.pitch > inst.hi { n.pitch -= 12 }
             if n.slide != 0 { n.slide += n.pitch - o }
         }
-        let ps = place(song, &notes, i);
-        let seed = song.master ^ (i as u64) << 40;
-        if let Some(p) = synth::patch(inst.id) {
+        let ps = place(song, &notes, i, id);
+        let seed = song.master ^ (id as u64) << 40;
+        if let Some(p) = synth::patch(&inst.id) {
             mix_notes(&mut out, &ps, |k, p2| synth::render(&p, &p2.n, p2.secs, bright, seed + k as u64));
         } else {
-            let preset = match inst.id { "contrabass" => "strings", "pizz_bass" => "pizz", o => o };
-            sampler::preload(preset);
-            let pluck = matches!(inst.cat, "Mallets & bells") || preset == "pizz" || preset == "harp";
+            let preset = match &*inst.id { "contrabass" => "strings", "pizz_bass" => "pizz", o => o };
+            sampler::preload(preset, &notes);
+            let pluck = matches!(inst.cat, "Mallets & bells") || matches!(preset, "pizz" | "harp" | "folk_harp" | "psaltery" | "dan_tranh");
             mix_notes(&mut out, &ps, |_, p2| sampler::render(preset, &p2.n, if pluck { p2.secs.max(1.2) } else { p2.secs }, false, bright.min(1.0)));
         }
     }
@@ -158,12 +176,12 @@ pub fn render_stem(song: &Song, i: usize, cfg: &TrackCfg, sung: &[(f64, f64)]) -
         Role::Arp => fx::highpass(&mut out, 200.0),
     }
     let inst = cfg.inst.as_str();
-    if matches!(inst, "epiano" | "fm_ep" | "cleangtr" | "string_machine" | "jazzgtr") && role != Role::Bass { fx::chorus(&mut out, 0.6, 0.4) }
+    if matches!(inst, "epiano" | "fm_ep" | "fm_piano" | "cleangtr" | "string_machine" | "jazzgtr") && role != Role::Bass { fx::chorus(&mut out, 0.6, 0.4) }
     if !matches!(role, Role::Bass | Role::Lead) && synth::patch(inst).is_none() && cfg.bright > 0.52 { fx::high_shelf(&mut out, 3500.0, (cfg.bright - 0.5) * 14.0) }
     if matches!(role, Role::Chords | Role::Pad | Role::Arp) && g.sidechain > 0.0 { sweep(song, &mut out) }
     if g.sidechain > 0.0 && !matches!(role, Role::Drums | Role::Perc | Role::Lead) { duck(song, &mut out, g.sidechain * match role { Role::Bass => 0.9, Role::Pad => 1.0, _ => 0.7 }) }
     let lufs = fx::loudness(&out);
-    Stem::pack(&out, if lufs < -65.0 { 0.0 } else { db((target(i) - lufs).clamp(-40.0, 40.0)) })
+    Stem::pack(&out, if lufs < -65.0 { 0.0 } else { db((target(i) - if cfg.layer.is_some() { 3.0 } else { 0.0 } - lufs).clamp(-40.0, 40.0)) })
 }
 
 /// Pack an already rendered vocal.
@@ -171,56 +189,75 @@ pub fn vocal_stem(b: &Buf) -> Stem { fast_floats(); let l = fx::loudness(b); Ste
 
 /// Filter opens through builds and closes at the start of electronic intros.
 fn sweep(song: &Song, b: &mut Buf) {
-    let bs = song.beat_secs() * song.bar_beats();
+    let at = |bar: usize| (song.secs(bar as f64 * song.bar_beats()) * SR as f64) as usize;
     for s in &song.sections {
         let (a, z) = match s.kind { Kind::Build => (600.0f32, 15000.0f32), Kind::Intro if s.start_bar == 0 && song.genre().arp > 0.4 => (900.0, 14000.0), _ => continue };
-        let (i0, i1) = ((s.start_bar as f64 * bs * SR as f64) as usize, (((s.start_bar + s.bars) as f64 * bs) * SR as f64) as usize);
+        let (i0, i1) = (at(s.start_bar), at(s.start_bar + s.bars));
         let (mut f, mut h) = (fx::Svf::new(a, 0.9), fx::Svf::new(a, 0.9));
         for i in i0..i1.min(b.len()) { if (i - i0) % 32 == 0 { let x = (i - i0) as f32 / (i1 - i0) as f32; let c = a * (z / a).powf(x); f.set(c, 0.9); h.set(c, 0.9) } b.l[i] = f.lp(b.l[i]); b.r[i] = h.lp(b.r[i]) }
     }
 }
 
 fn duck(song: &Song, b: &mut Buf, amt: f32) {
-    let bs = song.beat_secs();
-    let rel = (bs * 0.55) as f32;
     let mut g = vec![1.0f32; b.len()];
     for n in song.tracks[6].iter().filter(|n| n.pitch == 36 && n.vel > 0.35) {
-        let i0 = (song.swing_beat(n.start) * bs * SR as f64) as usize; let len = (rel * SR) as usize;
+        let i0 = (song.onset(n.start) * SR as f64) as usize; let rel = (song.beat_len(n.start) * 0.55) as f32; let len = (rel * SR) as usize;
         for k in 0..len { if i0 + k >= g.len() { break } let t = k as f32 / SR; let e = 1.0 - amt * if t < 0.004 { t / 0.004 } else { let x = (t - 0.004) / rel; (1.0 - x).max(0.0).powf(1.6) }; let q = &mut g[i0 + k]; *q = q.min(e) }
     }
     for ((l, r), g) in b.l.iter_mut().zip(b.r.iter_mut()).zip(g) { *l *= g; *r *= g }
 }
 
 fn effects(song: &Song, out: &mut Buf) {
-    let bs = song.beat_secs() as f32;
+    let at_beat = |b: f64| song.secs(b) as f32;
     let mut r = Rng::stream(song.master, "fx", 0);
     for f in &song.fx {
         let mut nz = Rng::new(r.next());
         let mut noise = || nz.f() * 2.0 - 1.0;
         let (at, b) = match f {
             Fx::Riser { start, len } => {
-                let n = (*len as f32 * bs * SR) as usize; let mut b = Buf::new(n); let (mut a, mut c) = (fx::Svf::new(500.0, 2.0), fx::Svf::new(520.0, 2.0)); let mut ph = 0.0f32; let f0 = midi_hz(48.0 + song.key as f32);
+                let n = ((at_beat(start + len) - at_beat(*start)) * SR) as usize; let mut b = Buf::new(n); let (mut a, mut c) = (fx::Svf::new(500.0, 2.0), fx::Svf::new(520.0, 2.0)); let mut ph = 0.0f32; let f0 = midi_hz(48.0 + song.key as f32);
                 for i in 0..n { let x = i as f32 / n as f32; if i % 32 == 0 { let h = 400.0 * 22f32.powf(x); a.set(h, 2.0); c.set(h * 1.05, 2.0) } ph += f0 * 2f32.powf(2.0 * x) / SR; let s = (ph.fract() * 2.0 - 1.0) * 0.12; let e = x * x * 0.6; b.l[i] = (a.bp(noise() + s)) * e; b.r[i] = (c.bp(noise() + s)) * e }
-                (*start as f32 * bs, b)
+                (at_beat(*start), b)
             }
             Fx::Impact { at } => {
                 let n = (2.4 * SR) as usize; let mut b = Buf::new(n); let mut lp = fx::Svf::new(2500.0, 0.7); let mut ph = 0.0f32;
                 for i in 0..n { let t = i as f32 / SR; ph += (38.0 + 50.0 * (-t / 0.05).exp()) / SR; let s = (std::f32::consts::TAU * ph).sin() * (-t / 0.5).exp() * 0.8; if i % 64 == 0 { lp.set(300.0 + 5000.0 * (-t / 0.25).exp(), 0.7) } let x = lp.lp(noise()) * (-t / 0.6).exp() * 0.5; b.l[i] = s + x; b.r[i] = s + x * 0.8 }
-                (*at as f32 * bs, b)
+                (at_beat(*at), b)
             }
             Fx::Swell { end, len } => {
-                let n = (*len as f32 * bs * SR) as usize; let mut b = Buf::new(n); let (mut a, mut c) = (fx::Svf::new(5000.0, 0.7), fx::Svf::new(5200.0, 0.7));
+                let n = ((at_beat(*end) - at_beat(end - len)) * SR) as usize; let mut b = Buf::new(n); let (mut a, mut c) = (fx::Svf::new(5000.0, 0.7), fx::Svf::new(5200.0, 0.7));
                 for i in 0..n { let x = i as f32 / n as f32; let e = x.powi(4) * 0.28; b.l[i] = a.hp(noise()) * e; b.r[i] = c.hp(noise()) * e }
-                ((*end - *len) as f32 * bs, b)
+                (at_beat(end - len), b)
             }
             Fx::Fall { at } => {
-                let n = (4.0 * bs * SR) as usize; let mut b = Buf::new(n); let (mut a, mut c) = (fx::Svf::new(8000.0, 1.2), fx::Svf::new(8000.0, 1.2));
+                let n = ((at_beat(at + 4.0) - at_beat(*at)) * SR) as usize; let mut b = Buf::new(n); let (mut a, mut c) = (fx::Svf::new(8000.0, 1.2), fx::Svf::new(8000.0, 1.2));
                 for i in 0..n { let x = i as f32 / n as f32; if i % 32 == 0 { let h = 9000.0 * 0.04f32.powf(x); a.set(h, 1.2); c.set(h * 0.95, 1.2) } let e = (1.0 - x) * (1.0 - x) * 0.3; b.l[i] = a.bp(noise()) * e; b.r[i] = c.bp(noise()) * e }
-                (*at as f32 * bs, b)
+                (at_beat(*at), b)
             }
         };
         out.add(&b, (at.max(0.0) * SR) as usize, 1.0);
     }
+}
+
+/// Echo in time with the music. Sections in a clearly different tempo get their own delay time.
+fn echoes(song: &Song, del: &Buf) -> Buf {
+    let time = |bpm: f32| 60.0 / bpm * if bpm > 105.0 { 0.75 } else { 0.5 };
+    let mut groups: Vec<(f32, Vec<(usize, usize)>)> = vec![];
+    for (i, s) in song.sections.iter().enumerate() {
+        let a = (song.secs(s.start_bar as f64 * song.bar_beats()) * SR as f64) as usize;
+        let z = song.sections.get(i + 1).map_or(del.len(), |n| (song.secs(n.start_bar as f64 * song.bar_beats()) * SR as f64) as usize).min(del.len());
+        match groups.iter_mut().find(|g| (g.0 / s.bpm - 1.0).abs() < 0.03) { Some(g) => g.1.push((a, z)), None => groups.push((s.bpm, vec![(a, z)])) }
+    }
+    if groups.len() < 2 { return fx::delay(del, time(groups.first().map_or(song.settings.bpm, |g| g.0)), 0.38) }
+    let parts: Vec<Buf> = groups.par_iter().map(|(bpm, spans)| {
+        fast_floats();
+        let mut b = Buf::new(del.len());
+        for (a, z) in spans { if a < z { b.l[*a..*z].copy_from_slice(&del.l[*a..*z]); b.r[*a..*z].copy_from_slice(&del.r[*a..*z]) } }
+        fx::delay(&b, time(*bpm), 0.38)
+    }).collect();
+    let mut out = Buf::new(parts.iter().map(|p| p.len()).max().unwrap_or(0));
+    for p in &parts { out.add(p, 0, 1.0) }
+    out
 }
 
 /// Sum stems into a mastered stereo mix.
@@ -233,9 +270,10 @@ pub fn mixdown(song: &Song, stems: &[Option<Stem>], cfg: &[TrackCfg]) -> Buf {
     let ext = if looped { (3.0 * SR) as usize } else { 0 };
     let (mut dry, mut rev, mut del) = (Buf::new(n + ext), Buf::new(n + ext), Buf::new(n + ext));
     let solo = cfg.iter().any(|c| c.solo);
-    let vocal = stems.get(VOX).and_then(|s| s.as_ref()).map_or(false, |s| !s.silent) && !cfg[VOX].mute;
+    let vocal = stems.get(VOX).and_then(|s| s.as_ref()).map_or(false, |s| !s.silent) && !cfg[VOX].mute && (!solo || cfg[VOX].solo);
     for (i, s) in stems.iter().enumerate() {
-        let (Some(s), c) = (s, &cfg[i]) else { continue };
+        let (Some(s), Some(c)) = (s, cfg.get(i)) else { continue };
+        let i = kin(i, c);
         if s.silent || c.mute || solo && !c.solo { continue }
         let mut v = db(c.vol) * s.scale;
         if vocal && matches!(i, 1..=4) { v *= 0.84 } // leave room for the singer
@@ -250,9 +288,8 @@ pub fn mixdown(song: &Song, stems: &[Option<Stem>], cfg: &[TrackCfg]) -> Buf {
             if echo > 0.0 { del.l[k] += l * echo; del.r[k] += r * echo }
         }
     }
-    let beat = song.beat_secs() as f32;
     let secs = 0.7 + 3.4 * g.reverb;
-    let (wet, ech) = rayon::join(|| { fast_floats(); let mut i = rev; fx::highpass(&mut i, 220.0); fx::reverb(&i, secs, 5200.0, 8.0 + 26.0 * g.reverb) }, || { fast_floats(); fx::delay(&del, if song.settings.bpm > 105.0 { beat * 0.75 } else { beat * 0.5 }, 0.38) });
+    let (wet, ech) = rayon::join(|| { fast_floats(); let mut i = rev; fx::highpass(&mut i, 220.0); fx::reverb(&i, secs, 5200.0, 8.0 + 26.0 * g.reverb) }, || { fast_floats(); echoes(song, &del) });
     dry.add(&wet, 0, 1.0); dry.add(&ech, 0, 1.0);
     if looped {
         for k in 0..ext { let (l, r) = (dry.l[n + k], dry.r[n + k]); dry.l[k] += l; dry.r[k] += r }
@@ -282,5 +319,6 @@ pub fn render_all(song: &Song, cfg: &[TrackCfg], sung: &[(f64, f64)]) -> Vec<Opt
     let mut out = vec![];
     for c in (0..VOX).collect::<Vec<_>>().chunks(3) { out.extend(c.par_iter().map(|i| Some(render_stem(song, *i, &cfg[*i], sung))).collect::<Vec<_>>()) }
     out.push(None);
+    if cfg.len() > STEMS { out.extend((STEMS..cfg.len()).collect::<Vec<_>>().par_iter().map(|i| Some(render_stem(song, *i, &cfg[*i], sung))).collect::<Vec<_>>()) }
     out
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct Timeline { key: Option<(usize, usize, Rect)>, mesh: Arc<Mesh> }
 
-const HEAD: f32 = 44.0;
+const HEAD: f32 = 52.0;
 
 fn notes(song: &Song, score: &Score, area: Rect) -> Mesh {
     let mut m = Mesh::default();
@@ -51,10 +51,11 @@ impl Timeline {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 8.0, CARD);
-        let secs = song.duration_secs(); let bar = song.bar_beats() * song.beat_secs();
+        let total = song.total_beats; let bar = song.bar_beats();
         let area = Rect::from_min_max(rect.min + vec2(0.0, HEAD), rect.max - vec2(0.0, 6.0));
-        let x = |t: f64| rect.left() + (t / secs) as f32 * rect.width();
-        let cur = song.section_at(at / song.beat_secs());
+        // Laid out in bars, so the grid stays even through tempo changes.
+        let x = |b: f64| rect.left() + (b / total) as f32 * rect.width();
+        let cur = song.section_at(song.beat(at)); let moving = song.tempo.changes();
         for (i, s) in song.sections.iter().enumerate() {
             let (a, b) = (x(s.start_bar as f64 * bar), x((s.start_bar + s.bars) as f64 * bar));
             let on = i == cur;
@@ -68,19 +69,24 @@ impl Timeline {
                 let g = p.layout_no_wrap(short(&s.label), FontId::new(12.0, bold()), if on { TEXT } else { DIM });
                 if g.size().x + 6.0 < r.width() { p.galley(pos2(r.left() + 5.0, rect.top() + 9.0), g, DIM); }
             }
+            if moving {
+                let g = p.layout_no_wrap(format!("{:.0} BPM", s.bpm), FontId::proportional(10.5), DIM);
+                let g = if g.size().x + 10.0 < r.width() { g } else { p.layout_no_wrap(format!("{:.0}", s.bpm), FontId::proportional(10.5), DIM) };
+                if g.size().x + 6.0 < r.width() { p.galley(pos2(r.left() + 6.0, rect.top() + 24.0), g, DIM); }
+            }
         }
         let key = (Arc::as_ptr(song) as usize, Arc::as_ptr(score) as usize, area);
         if self.key != Some(key) { self.key = Some(key); self.mesh = Arc::new(notes(song, score, area)) }
         p.add(Shape::Mesh(self.mesh.clone()));
-        let px = x(at.min(secs));
+        let px = x(song.beat(at).min(total));
         p.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(2.0, TEXT));
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|_| resp.hovered());
-        let time = |q: Pos2| ((q.x - rect.left()) / rect.width()).clamp(0.0, 0.9999) as f64 * secs;
+        let beat = |q: Pos2| ((q.x - rect.left()) / rect.width()).clamp(0.0, 0.9999) as f64 * total;
         if let Some(q) = hover {
             p.line_segment([pos2(q.x, rect.top()), pos2(q.x, rect.bottom())], Stroke::new(1.0, DIM.gamma_multiply(0.6)));
-            let t = time(q); let b = t / song.beat_secs(); let s = &song.sections[song.section_at(b)]; let c = song.chord_at(b);
-            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(format!("{}  ·  bar {}  ·  {}\n{} bars, energy {:.0}%\nChord {}", s.label, (t / bar) as usize + 1, clock(t), s.bars, s.energy * 100.0, c.chord.symbol(c.key)));
+            let b = beat(q); let s = &song.sections[song.section_at(b)]; let c = song.chord_at(b);
+            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(format!("{}  ·  bar {}  ·  {}\n{} bars, energy {:.0}%, {:.0} BPM\nChord {}", s.label, (b / bar) as usize + 1, clock(song.secs(b)), s.bars, s.energy * 100.0, song.tempo.bpm(b), c.chord.symbol(c.key)));
         }
-        if resp.clicked() || resp.dragged() { resp.interact_pointer_pos().map(time) } else { None }
+        if resp.clicked() || resp.dragged() { resp.interact_pointer_pos().map(|q| song.secs(beat(q))) } else { None }
     }
 }

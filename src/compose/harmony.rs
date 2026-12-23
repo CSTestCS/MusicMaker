@@ -144,14 +144,62 @@ impl H<'_> {
     fn schema(&self, r: &mut Rng) -> Prog4 {
         let minor = self.c.mode.is_minor();
         let maj: &[(&str, &[usize])] = &[("Romanesca", &[0, 4, 5, 2, 3, 0, 3, 4]), ("circle of fifths", &[0, 3, 6, 2, 5, 1, 4, 0]), ("Prinner close", &[0, 5, 3, 0, 1, 4, 0, 4]),
-            ("doo-wop turnaround", &[0, 5, 3, 4]), ("rising sequence", &[0, 1, 2, 3, 4, 5, 1, 4]), ("falling thirds", &[0, 5, 3, 1, 4, 0, 1, 4]), ("tonic–dominant period", &[0, 4, 0, 4, 0, 3, 4, 0])];
+            ("doo-wop turnaround", &[0, 5, 3, 4]), ("rising sequence", &[0, 1, 2, 3, 4, 5, 1, 4]), ("falling thirds", &[0, 5, 3, 1, 4, 0, 1, 4]), ("tonic–dominant period", &[0, 4, 0, 4, 0, 3, 4, 0]),
+            ("royal road", &[3, 4, 2, 5]), ("plagal sway", &[0, 3, 0, 3, 5, 3, 0, 4]), ("Monte climb", &[3, 0, 4, 1, 5, 3, 4, 0]), ("Quiescenza", &[0, 0, 3, 4, 0, 0, 3, 0])];
         let min: &[(&str, &[usize])] = &[("La Folia", &[0, 4, 0, 6, 2, 6, 0, 4]), ("lament descent", &[0, 6, 5, 4]), ("circle of fifths", &[0, 3, 6, 2, 5, 1, 4, 0]),
-            ("passamezzo antico", &[0, 6, 0, 4, 2, 6, 0, 4]), ("minor Romanesca", &[2, 6, 0, 4, 2, 6, 0, 4]), ("falling thirds", &[0, 5, 3, 1, 4, 0, 3, 4])];
+            ("passamezzo antico", &[0, 6, 0, 4, 2, 6, 0, 4]), ("minor Romanesca", &[2, 6, 0, 4, 2, 6, 0, 4]), ("falling thirds", &[0, 5, 3, 1, 4, 0, 3, 4]),
+            ("rising lament", &[0, 6, 5, 6]), ("Fonte descent", &[3, 6, 2, 5, 1, 4, 0, 4]), ("minor plagal sway", &[0, 3, 0, 3, 5, 3, 0, 4])];
         let (n, d) = *r.pick(if minor { min } else { maj });
         let mut d = d.to_vec();
         if d.len() == 8 && r.chance(0.3) { let h = r.below(2) * 4; d = d[h..h + 4].to_vec() }
         let slots = d.iter().map(|k| Slot { bars: 1.0, chord: if *k == 4 { self.dominant(r) } else { self.dress(r, *k) } }).collect();
         Prog4 { slots, how: format!("{n} schema") }
+    }
+
+    /// Neo-Riemannian chain: each step keeps two notes of the triad and moves the third by a step.
+    fn riemann(&self, r: &mut Rng, n: usize) -> Prog4 {
+        const UP: [&str; 12] = ["I", "bII", "II", "bIII", "III", "IV", "#IV", "V", "bVI", "VI", "bVII", "VII"];
+        // P flips the third, L moves by a major third, R by a minor third.
+        let step = |(root, minor): (i32, bool), t: usize| match (t, minor) { (0, m) => (root, !m), (1, false) => (root + 4, true), (1, true) => (root + 8, false), (_, false) => (root + 9, true), (_, true) => (root + 3, false) };
+        let home = (0, self.c.mode.is_minor());
+        let (mut best, mut path, mut word) = (f32::MIN, vec![home], String::new());
+        for _ in 0..24 {
+            let w = [0.7 + self.c.dna.adventure, 1.4, 1.1];
+            let (mut p, mut s, mut last) = (vec![home], String::new(), 9);
+            while p.len() < n {
+                let mut w = w; if last < 3 { w[last] *= 0.12 }
+                let mut x = *p.last().unwrap();
+                for _ in 0..1 + r.chance(0.45) as usize { last = r.weighted_idx(&w); x = step(x, last); x.0 = x.0.rem_euclid(12); s.push(['P', 'L', 'R'][last]); w[last] = 0.05 }
+                s.push(' '); p.push(x);
+            }
+            let uniq = p.iter().collect::<std::collections::BTreeSet<_>>().len() as f32;
+            // Prefer chains that wander and can still slip back to the start.
+            let e = p.last().unwrap(); let back = (0..3).any(|t| { let y = step(*e, t); (y.0.rem_euclid(12), y.1) == home });
+            let sc = uniq + if back { 1.2 } else { 0.0 } + r.f() * 1.5;
+            if sc > best { best = sc; path = p; word = s }
+        }
+        let slots = path.iter().map(|(x, m)| {
+            let nm = UP[*x as usize]; let q = if self.c.g.power_chords { if *m { Min } else { Maj } } else if self.ext > 0.6 && r.chance(0.4) { if *m { MinAdd9 } else { Add9 } } else if *m { Min } else { Maj };
+            Slot { bars: 1.0, chord: Chord::new(*x, q, if *x == 0 { Tonic } else { Predominant }, if *m { nm.to_lowercase() } else { nm.into() }) }
+        }).collect();
+        Prog4 { slots, how: format!("neo-Riemannian chain {}", word.trim_end().replace(' ', "–")) }
+    }
+
+    /// Rule of the octave: a bass line that walks the scale, each step with its traditional chord.
+    fn octave_rule(&self, r: &mut Rng) -> Prog4 {
+        let up = r.chance(0.35);
+        let m = self.c.mode;
+        let walk: Vec<usize> = match (up, r.below(3)) { (true, 0) => vec![0, 1, 2, 3], (true, _) => vec![0, 1, 2, 3, 4, 5, 6, 0], (false, 0) => vec![0, 6, 5, 4], (false, 1) => vec![0, 6, 5, 4, 3, 2, 1, 4], (false, _) => vec![5, 4, 3, 2, 3, 4, 0, 0] };
+        let sc = m.scale();
+        let slots = walk.iter().map(|b| {
+            let deg = match b { 0 => 0, 1 => 4, 2 => 0, 3 => if r.chance(0.6) { 3 } else { 1 }, 4 => 4, 5 => if r.chance(0.5) { 3 } else { 5 }, _ => if m.is_minor() && !up { 6 } else { 4 } };
+            let deg = if self.usable(r, deg) { deg } else { *b };
+            let mut ch = diatonic(m, deg, if self.ext > 0.5 && deg != 0 { 1 } else { 0 });
+            let bass = sc[*b];
+            if ch.contains(bass) && ch.root != bass { ch.roman += if (bass - ch.root).rem_euclid(12) < 5 { "⁶" } else { "⁶₄" }; ch.bass = bass }
+            Slot { bars: 1.0, chord: ch }
+        }).collect();
+        Prog4 { slots, how: format!("rule of the octave over a {} bass", if up { "rising" } else { "falling" }) }
     }
 
     fn blues(&self, r: &mut Rng) -> Prog4 {
@@ -233,6 +281,8 @@ impl H<'_> {
             Prog::Vamp => self.vamp(r),
             Prog::Pedal => self.pedal(r, if pace >= 4.0 { 2 } else { 4 }),
             Prog::Schema => self.schema(r),
+            Prog::Riemann => { let n = *r.pick(&[4, 4, 6, 8]); self.riemann(r, n) }
+            Prog::OctaveRule => self.octave_rule(r),
             _ => { let n = *r.pick(&[4, 4, 4, 4, 3, 8, 6, 5]); self.root_loop(r, n, avoid) }
         };
         let n = p.slots.len();
@@ -261,6 +311,8 @@ impl H<'_> {
         let pr = self.spice;
         let mut notes = vec![];
         let pedal = p.how.contains("pedal");
+        // Chains and walking basses are defined by every chord; swapping one would break them.
+        if p.how.starts_with("neo") || p.how.starts_with("rule") { return }
         // Raised leading tone: minor-key dominants borrow the harmonic minor.
         if minor && matches!(c.mode, Mode::Aeolian | Mode::Dorian) {
             let want = match g.name { "Classical" | "Latin" | "Jazz" => 0.95, "House" | "Techno" | "Drum & Bass" | "Trap" => 0.15, _ => 0.5 };
@@ -293,7 +345,7 @@ impl H<'_> {
                 notes.push(format!("modal interchange {nm}"));
             }
         }
-        if matches!(g.name, "Cinematic" | "Metal" | "Ambient" | "Classical" | "Video game") && r.chance(pr * 0.7) && p.slots.len() >= 4 {
+        if matches!(g.name, "Cinematic" | "Metal" | "Ambient" | "Classical" | "Chiptune") && r.chance(pr * 0.7) && p.slots.len() >= 4 {
             let i = 1 + r.below(p.slots.len() - 2);
             let (rt, q, nm) = if minor { *r.pick(&[(1, Maj, "bII (Neapolitan)"), (8, Min, "bvi (chromatic mediant)"), (4, Min, "#iii (chromatic mediant)"), (9, Maj, "VI (chromatic mediant)")]) }
                 else { *r.pick(&[(8, Maj, "bVI (chromatic mediant)"), (4, Maj, "III (chromatic mediant)"), (3, Maj, "bIII (chromatic mediant)")]) };
@@ -347,12 +399,15 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
         let hook = *m == 1;
         let firsts: Vec<i32> = mats.values().map(|p| p.slots[0].chord.root).collect();
         let avoid = if !firsts.is_empty() && r.chance(0.7) { c.mode.scale().iter().position(|x| Some(x) == firsts.last()) } else { None };
-        let p = if one_loop && !mats.is_empty() && *m != 3 && *m != 5 {
+        let p = if one_loop && !mats.is_empty() && !matches!(*m, 3 | 5 | 8) {
             mats.values().next().unwrap().clone()
         } else if *m == 2 {
             // Pre-chorus / build: climb towards the dominant.
-            let mut p = h.root_loop(r, 4, Some(0));
-            p.how = "climb to the dominant".into();
+            // Half of them speed up the harmony on the way there.
+            let hurry = r.chance(0.5);
+            let mut p = h.root_loop(r, if hurry { 6 } else { 4 }, Some(0));
+            if hurry { for s in &mut p.slots[2..] { s.bars = 0.5 } }
+            p.how = if hurry { "climb to the dominant, chords twice as fast half way" } else { "climb to the dominant" }.into();
             let l = p.slots.len() - 1;
             p.slots[l].chord = if c.mode.colour_degree().is_some() && c.mode != Mode::Lydian { h.dress(r, 6) } else { h.dominant(r) };
             h.substitute(r, &mut p);
@@ -423,6 +478,11 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
         if next_first.is_some() && want && (changes_key || !modal || i + 1 == n && ending != Ending::Loop) && g.name != "Blues" || changes_key {
             let mut dom = if g.name == "Rock" && r.chance(0.4) && !changes_key { Chord::new(10, Maj, Dominant, "bVII") } else if !changes_key && i + 1 == n && r.chance(0.25) { h.dress(r, 3) } else { h.dominant(r) };
             if changes_key { dom = Chord::new(7 + next_key - key, Dom7, Dominant, "V7 of the new key") }
+            // Deceptive cadence: the last hook sidesteps its tonic so that the ending has work left to do.
+            if !changes_key && i + 1 < n && s.kind.is_hook() && matches!(sections[i + 1].kind, Kind::Tag | Kind::Outro) && r.chance(0.35) {
+                dom = if c.mode.is_minor() { Chord::new(8, Maj, Tonic, "bVI (deceptive)") } else { Chord::new(9, Min, Tonic, "vi (deceptive)") };
+                if !shift_note.contains("Deceptive") { shift_note += " Deceptive cadence before the ending." }
+            }
             if slots[l].bars > 1.0 || slots[l].bars >= 1.0 && s.bars <= 4 && slots.len() < 3 { let d = if slots[l].bars > 1.0 { 1.0 } else { 0.5 }; slots[l].bars -= d; slots.push(Slot { bars: d, chord: dom }) } else { slots[l].chord = dom }
         }
         let mut t = start;
@@ -433,8 +493,8 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
             if b > a { ev.push(ChordEv { start: a, dur: b - a, chord: sl.chord, key, voicing: vec![], section: i }) }
         }
     }
-    let nm = |m: usize| match m { 0 => "Verse", 1 => "Hook", 2 => "Lift", 3 => "Bridge", 4 => "Theme", 5 => "Development", _ => "" };
-    let lines: Vec<String> = mats.iter().filter(|(k, _)| **k < 6 && need.contains(k)).map(|(k, p)| format!("{}: {} — {}", nm(*k), p.text(), p.how)).collect();
+    let nm = |m: usize| match m { 0 => "Verse", 1 => "Hook", 2 => "Lift", 3 => "Bridge", 4 => "Theme", 5 => "Development", 8 => "Finale", _ => "" };
+    let lines: Vec<String> = mats.iter().filter(|(k, _)| (**k < 6 || **k == 8) && need.contains(k)).map(|(k, p)| format!("{}: {} — {}", nm(*k), p.text(), p.how)).collect();
     out.push(Formula { module: M_HARMONY, headline: format!("{} {}{}", NOTE_NAMES[c.key as usize], c.mode.name(), if one_loop { ", main sections share one progression" } else { "" }), detail: format!("{}.{shift_note}", lines.join("\n")) });
     ev
 }
