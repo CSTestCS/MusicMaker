@@ -273,7 +273,12 @@ fn harmony(song: &Song, v: &[Sung], kind: usize, layer: usize) -> Vec<i32> {
 }
 
 /// Sing the whole score into a stereo buffer of `len` samples.
-pub fn sing(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize) -> Buf {
+/// Lines already sung, so that an edit only re-sings what it touches.
+pub type Cache = std::collections::HashMap<u64, std::sync::Arc<(f32, Vec<f32>)>>;
+
+pub fn sing(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize) -> Buf { sing_cached(song, sc, cfg, len, &mut Cache::new()) }
+
+pub fn sing_cached(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize, cache: &mut Cache) -> Buf {
     let mut out = Buf::new(len);
     if sc.lines.is_empty() { return out }
     bank::get(cfg.singer);
@@ -293,8 +298,15 @@ pub fn sing(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize) -> Buf {
         if cfg.double > 0.02 { for (k, s) in [(1u64, -1.0f32), (2, 1.0)] { jobs.push(Job { v: l, p: base.clone(), det: 0.07 * s, g: 0.55 * cfg.double, pan: 0.75 * s, delay: 0.011 + 0.008 * k as f32, seed: seed + k * 101 }) } }
         if cfg.harmony > 0.02 && hook { for k in 0..if cfg.harmony_kind == 2 { 2 } else { 1 } { let p: Vec<i32> = harmony(song, l, cfg.harmony_kind, k).iter().map(|x| x + shift).collect(); let s = if k == 0 { -1.0 } else { 1.0 }; jobs.push(Job { v: l, p, det: 0.04 * s, g: 0.75 * cfg.harmony, pan: 0.5 * s, delay: 0.008, seed: seed + 977 + k as u64 }) } }
     }
-    let bufs: Vec<(f32, Vec<f32>)> = jobs.par_iter().map(|j| line(song, j.v, &j.p, cfg, j.det, j.seed)).collect();
-    for (j, (t, b)) in jobs.iter().zip(&bufs) {
+    // The layer settings only change which lines are sung and how loudly, not how a line sounds.
+    let lone = VoiceCfg { double: 0.0, harmony: 0.0, harmony_kind: 0, octave: 0, ..cfg.clone() };
+    let bufs: Vec<(u64, std::sync::Arc<(f32, Vec<f32>)>)> = jobs.par_iter().map(|j| {
+        let key = crate::rng::hash_str(&format!("{:?}{:?}{}{}{lone:?}{}{}{}", j.v, j.p, j.det, j.seed, song.settings.bpm, song.swing, song.swing_8ths));
+        (key, cache.get(&key).cloned().unwrap_or_else(|| std::sync::Arc::new(line(song, j.v, &j.p, cfg, j.det, j.seed))))
+    }).collect();
+    *cache = bufs.iter().cloned().collect();
+    for (j, (_, tb)) in jobs.iter().zip(&bufs) {
+        let (t, b) = &**tb;
         let at = ((t + j.delay) * SR) as i64;
         let (gl, gr) = (j.g * (1.0 - j.pan).min(1.0), j.g * (1.0 + j.pan).min(1.0));
         for (k, x) in b.iter().enumerate() { let i = at + k as i64; if i >= 0 && (i as usize) < len { out.l[i as usize] += x * gl; out.r[i as usize] += x * gr } }

@@ -187,3 +187,13 @@ pub fn align(song: &Song, lyrics: &str) -> Score {
     if left > 0 { sc.notes.push(format!("{left} stanza{} found no matching section in this form. Re-roll the form or retag {}.", if left == 1 { "" } else { "s" }, if left == 1 { "it" } else { "them" })) }
     sc
 }
+
+/// What the melody has room for: heading, sections, phrases per section, and typical syllables per phrase.
+pub fn guide(song: &Song) -> Vec<(&'static str, usize, usize, usize)> {
+    [(Part::Verse, "[Verse]"), (Part::Pre, "[Pre-chorus]"), (Part::Chorus, "[Chorus]"), (Part::Bridge, "[Bridge]")].into_iter().filter_map(|(p, name)| {
+        let per: Vec<Vec<usize>> = song.sections.iter().enumerate().filter(|(_, s)| s.kind.singable() && part_of(s.kind) == p)
+            .map(|(i, _)| song.phrases.iter().filter(|x| x.section == i && !x.notes.is_empty()).map(|x| x.notes.len()).collect::<Vec<_>>()).filter(|v| !v.is_empty()).collect();
+        let n = per.iter().flatten().count(); if n == 0 { return None }
+        Some((name, per.len(), per.iter().map(|v| v.len()).max().unwrap(), (per.iter().flatten().sum::<usize>() as f32 / n as f32).round() as usize))
+    }).collect()
+}

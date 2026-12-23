@@ -38,6 +38,14 @@ fn main() {
         let t = std::time::Instant::now();
         let m = mix::mixdown(&s, &stems, &cfg);
         println!("mix {:.2}s  loudness {:.1} LUFS  peak {:.2}", t.elapsed().as_secs_f32(), fx::loudness(&m), m.peak());
-        wav(p, &m);
+        if let Some(kind @ ("ogg" | "mp4" | "m4a")) = p.rsplit('.').next() {
+            use musicmaker::export::*;
+            let t = std::time::Instant::now();
+            let tags = Tags { title: s.title.clone(), genre: s.genre().name.into(), comment: format!("MusicMaker seed {}", s.settings.seed) };
+            let path = std::path::Path::new(p);
+            let scene = video::Scene::new(&s, &s.title, &score);
+            match kind { "ogg" => ogg(path, &m, &tags, 192, &|_| true), _ => mp4(path, &m, &tags, 256, (kind == "mp4").then_some(&scene), &|_| true) }.unwrap();
+            println!("export {:.2}s", t.elapsed().as_secs_f32());
+        } else { wav(p, &m) }
     }
 }

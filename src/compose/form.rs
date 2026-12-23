@@ -184,7 +184,7 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         bar += bars;
     }
     let ending = r.weighted(c.f.endings);
-    let sk: Vec<String> = sections.iter().map(|s| format!("{}·{}", s.label, s.bars)).collect();
+    let sk: Vec<String> = sections.iter().map(|s| format!("{} ({})", s.label, s.bars)).collect();
     let tw = if twists.is_empty() { String::new() } else { format!(" Seeded twist: {}.", twists.join(", ")) };
     out.push(Formula {
         module: M_FORM, headline: format!("{name}, {bar} bars of {}", c.meter.name()),

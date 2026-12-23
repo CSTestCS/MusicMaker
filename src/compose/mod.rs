@@ -237,7 +237,7 @@ pub fn random_seed() -> String {
 }
 
 fn title(r: &mut Rng, mode: Mode, energy: f32) -> String {
-    const DARK: &[&str] = &["Shadow", "Midnight", "Hollow", "Winter", "Ashes", "Gravity", "Ghost", "Undertow", "Eclipse", "Smoke", "Stranger", "Thorn"];
+    const DARK: &[&str] = &["Shadow", "Midnight", "Hollow", "Winter", "Ashes", "Gravity", "Ghost", "Undertow", "Eclipse", "Smoke", "Strangers", "Thorns"];
     const LIGHT: &[&str] = &["Sunlight", "Morning", "Golden", "Summer", "Honey", "Horizon", "Paper", "Open Sky", "Bloom", "Coastline", "Daydream", "Lantern"];
     const NOUN: &[&str] = &["Avenue", "Machine", "Letters", "Hearts", "Signals", "Rooms", "Rivers", "Echoes", "Parade", "Atlas", "Engines", "Garden", "Mirrors", "Tides", "Voices", "Satellites", "Promise", "Letters Home", "Weather", "Kingdom"];
     const VERB: &[&str] = &["Chasing", "Leaving", "Holding", "Becoming", "Finding", "Beyond", "Under", "After", "Before", "Between"];

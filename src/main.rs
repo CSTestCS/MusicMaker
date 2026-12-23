@@ -1,5 +1,9 @@
-fn main(){
-  let _ = openh264::encoder::Encoder::new();
-  let _ = fdk_aac::enc::Encoder::new(fdk_aac::enc::EncoderParams{bit_rate:fdk_aac::enc::BitRate::Cbr(192000),sample_rate:44100,transport:fdk_aac::enc::Transport::Raw,channels:fdk_aac::enc::ChannelMode::Stereo,audio_object_type:fdk_aac::enc::AudioObjectType::Mpeg4LowComplexity});
-  println!("ok");
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+fn main() {
+    if let Err(e) = musicmaker::gui::run() {
+        eprintln!("{e}");
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("MusicMaker").set_description(e).show();
+        std::process::exit(1);
+    }
 }

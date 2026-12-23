@@ -118,3 +118,13 @@ fn hundred_songs_differ_vocal_genres() { for g in [0, 1, 8, 11, 15] { diversity(
 fn hundred_songs_differ_club_genres() { for g in [3, 4, 5, 6, 9] { diversity(g, 1) } }
 #[test]
 fn hundred_songs_differ_scoring_genres() { for (g, f) in [(18, 2), (19, 2), (20, 6), (21, 3), (14, 0), (13, 0)] { diversity(g, f) } }
+
+#[test]
+fn meters_stay_true_to_genre() {
+    for (g, x) in GENRES.iter().enumerate() {
+        let n = (0..200).filter(|i| compose(&Settings { genre: g, bpm: x.bpm.1 as f32, seed: format!("m{i}"), length: Some(30), ..Default::default() }).meter == musicmaker::theory::Meter::M44).count();
+        let (w, t): (f32, f32) = x.meters.iter().fold((0.0, 0.0), |(w, t), m| (w + if m.0 == musicmaker::theory::Meter::M44 { m.1 } else { 0.0 }, t + m.1));
+        println!("{:15} {n}/200 in 4/4, profile {:.0}%", x.name, 100.0 * w / t);
+        assert!((n as f32 / 200.0 - w / t).abs() < 0.15, "{}", x.name);
+    }
+}
