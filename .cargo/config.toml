@@ -1,0 +1,7 @@
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-args=-static -static-libgcc -static-libstdc++"]
+
+# fdk-aac assumes LONG is 32-bit whenever long is; __LP64__ selects the matching typedefs on mingw.
+[env]
+CFLAGS_x86_64_pc_windows_gnu = "-D__LP64__"
