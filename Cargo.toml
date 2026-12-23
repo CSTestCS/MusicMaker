@@ -3,7 +3,6 @@ name = "musicmaker"
 version = "1.0.0"
 edition = "2021"
 description = "Seeded, theory-driven song generator with a lyric-singing voice"
-license = "MIT"
 default-run = "MusicMaker"
 
 [lib]

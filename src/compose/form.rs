@@ -126,7 +126,7 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         }
         if r.chance(0.25) && has(&kinds, Chorus) {
             let p = kinds.iter().rposition(|k| *k == Chorus).unwrap();
-            kinds.insert(p, Breakdown); twists.push("breakdown before the last chorus")
+            if p > 0 && !matches!(kinds[p - 1], Breakdown | Interlude) { kinds.insert(p, Breakdown); twists.push("breakdown before the last chorus") }
         }
         if r.chance(0.2) && kinds.last() == Some(&Outro) { *kinds.last_mut().unwrap() = Tag; twists.push("tag ending") }
     } else if r.chance(0.3) && kinds.len() > 4 {

@@ -1,0 +1,61 @@
+name: Windows build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 && rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target x86_64-pc-windows-gnu --bins
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicMaker
+          path: target/x86_64-pc-windows-gnu/release/*.exe
+          if-no-files-found: error
+
+  # Runs the real program on real Windows: song, vocals, all three exports, and the window itself.
+  check:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MusicMaker
+      - name: Export songs
+        shell: pwsh
+        run: |
+          $env:MM_LYRICS = "tests/lyrics.txt"
+          foreach ($f in "a.mp4", "a.m4a", "a.ogg") {
+            ./mm-cli.exe 0 10 windows $f
+            if ($LASTEXITCODE -ne 0 -or (Get-Item $f).Length -lt 200000) { throw "$f failed" }
+          }
+      - name: Open the window
+        shell: pwsh
+        run: |
+          $p = Start-Process ./MusicMaker.exe -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "MusicMaker exited with code $($p.ExitCode)" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $i.Save("$pwd/window.png")
+          $p.Refresh(); "Title: $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -ne "MusicMaker") { throw "unexpected window: $($p.MainWindowTitle)" }
+          Stop-Process $p
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-check
+          path: |
+            window.png
+            a.*

@@ -62,6 +62,7 @@ pub struct App {
     kbps: u32,
     job: Option<Arc<Job>>,
     exported: Option<PathBuf>,
+    credits: bool,
 }
 
 pub const EXAMPLE: &str = "[Verse]\nWalking home beneath the silver moon\nEvery window hums a different tune\nI was looking for a reason to believe\nThen you found me when I wanted to leave\n\n[Chorus]\nHold on to the light tonight\nWe are running through the fire\nNothing in the world can stop us now\nWe are only getting higher\n\n[Verse]\nMorning comes and paints the city gold\nAll the stories that we never told\nTake my hand and we can start again\nYou were always more than just a friend\n\n[Bridge]\nAnd if the river takes us far away\nI will remember every word you say";
@@ -72,7 +73,7 @@ impl App {
         let mut a = App {
             set: Settings { seed: random_seed(), ..Default::default() }, song: None, title: String::new(), cfg: vec![TrackCfg::default(); STEMS], lyrics: String::new(), voice: PRESETS[0].1.clone(), vocals: true, preset: Some(0),
             keep: false, tab: Tab::Frame, recent: vec![], engine: Engine::new(cc.egui_ctx.clone()), player: Player::new(), timeline: Default::default(), mix: None, score: Default::default(), due: None, autoplay: false, toast: None, ask: None, file: None,
-            format: Format::Mp4Video, kbps: 256, job: None, exported: None,
+            format: Format::Mp4Video, kbps: 256, job: None, exported: None, credits: false,
         };
         a.set.bpm = GENRES[a.set.genre].bpm.1 as f32;
         if let Some(p) = open { a.open(&p) }
@@ -217,7 +218,10 @@ impl App {
 
     fn setup(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
-        ui.label(h("MusicMaker", 22.0));
+        ui.horizontal(|ui| {
+            ui.label(h("MusicMaker", 22.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| if ui.add(Button::new(dim("Credits").small()).fill(Color32::TRANSPARENT)).on_hover_text("Samples, voices and libraries used by this app").clicked() { self.credits = true });
+        });
         ui.add_space(6.0);
         let w = ui.available_width();
         ui.label(dim("Genre"));
@@ -318,8 +322,8 @@ impl App {
                 if ui.add(Slider::new(&mut v, 0.0..=1.0).show_value(false)).on_hover_text("Listening volume. Exports are not affected.").changed() { self.player.set_vol(v) }
                 ui.label(dim("Volume"));
                 ui.add_space(10.0);
-                if let Some((s, f)) = self.engine.task() { ui.add(ProgressBar::new(f).desired_width(110.0).desired_height(6.0).fill(ACCENT)); ui.label(dim(s)); }
-                else if self.due.is_some() { ui.label(dim("Updating")); }
+                if let Some((s, f)) = self.engine.task() { let room = ui.available_width(); ui.add(ProgressBar::new(f).desired_width(110.0f32.min(room - 10.0)).desired_height(6.0).fill(ACCENT)).on_hover_text(&s); if room > 330.0 { ui.label(dim(s)); } }
+                else if self.due.is_some() && ui.available_width() > 90.0 { ui.label(dim("Updating")); }
             });
         });
     }
@@ -372,6 +376,13 @@ impl eframe::App for App {
                 if close { self.toast = None }
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
+        }
+        if self.credits {
+            Window::new(h("Credits and licences", 16.0)).id(Id::unique("credits")).open(&mut self.credits).collapsible(false).resizable(false).fixed_size([700.0, 480.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(&ctx, |ui| {
+                // Drawn line by line so that only the visible part is laid out.
+                let lines: Vec<&str> = include_str!("../../THIRD_PARTY.txt").lines().collect();
+                ScrollArea::both().auto_shrink([false, false]).show_rows(ui, 14.0, lines.len(), |ui, r| for l in &lines[r] { ui.add(Label::new(RichText::new(*l).monospace().size(11.5).color(DIM)).extend()); });
+            });
         }
         self.dialogs(frame, &ctx);
     }
