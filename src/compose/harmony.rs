@@ -304,6 +304,62 @@ impl H<'_> {
         p
     }
 
+    /// Chords for another section, grown from the song's own progression: same speed, mostly the same chords.
+    fn relative(&self, r: &mut Rng, base: &Prog4, whose: &str, same: f32) -> Prog4 {
+        let mut p = base.clone();
+        let n = p.slots.len();
+        // Chains, pedals and walking basses only make sense whole.
+        let whole = ["neo", "rule", "pedal"].iter().any(|x| base.how.contains(x));
+        let ways: &[(u8, f32)] = &[(0, same), (1, 0.3), (2, if whole { 0.0 } else { 0.42 }), (3, if whole { 0.0 } else { 0.25 })];
+        let way = if n < 3 { 0 } else { r.weighted(ways) };
+        match way {
+            1 => {
+                // Start from the middle of the loop, or wherever it first leaves home.
+                let half = p.bars() / 2.0; let mut t = 0.0;
+                let mut k = p.slots.iter().position(|s| { let hit = t >= half - 0.01; t += s.bars; hit }).unwrap_or(n / 2);
+                if r.chance(0.35) { if let Some(i) = p.slots.iter().position(|s| s.chord.root != 0) { k = i.max(1) } }
+                p.slots.rotate_left(k.min(n - 1)); p.how = format!("the {whose} chords, entered from the middle");
+            }
+            2 => {
+                // Same opening, new way out.
+                let from = (n * 2).div_ceil(3).max(n.saturating_sub(3)).min(n - 1);
+                for i in from..n {
+                    let prev = p.slots[i - 1].chord.root; let was = p.slots[i].chord.root;
+                    let last = i == n - 1;
+                    let mut w = [1.2f32, 1.3, 0.5, 2.2, if last { 2.6 } else { 1.2 }, 1.8, 0.4];
+                    let sc = self.c.mode.scale();
+                    for (d, x) in w.iter_mut().enumerate() { if sc[d] == prev || sc[d] == was { *x = 0.0 } if !self.usable(r, d) { *x = 0.0 } }
+                    if w.iter().sum::<f32>() <= 0.0 { continue }
+                    let d = r.weighted_idx(&w);
+                    p.slots[i].chord = if d == 4 && self.c.mode.colour_degree().is_none() { self.dominant(r) } else { self.dress(r, d) };
+                }
+                p.how = format!("opens like the {whose}, ends its own way");
+            }
+            3 => {
+                // One chord traded for its relative.
+                let sc = self.c.mode.scale();
+                let k = 1 + r.below(n - 1);
+                let to = match sc.iter().position(|x| *x == p.slots[k].chord.root) { Some(0) => Some(5), Some(3) => Some(1), Some(5) => Some(3), Some(1) => Some(3), Some(4) => Some(2), Some(2) => Some(0), _ => None };
+                if let Some(d) = to { if diatonic(self.c.mode, d, 0).qual != Dim { p.slots[k].chord = self.dress(r, d) } }
+                p.how = format!("the {whose} chords with one traded for its relative");
+            }
+            _ => p.how = format!("same chords as the {whose}"),
+        }
+        p
+    }
+
+    /// A lead-in: the song's own chords, turned so that they climb to the dominant.
+    fn climb(&self, r: &mut Rng, base: &Prog4) -> Prog4 {
+        let n = base.slots.len();
+        let k = base.slots.iter().position(|s| s.chord.root != 0).unwrap_or(0);
+        let mut slots: Vec<Slot> = vec![]; let mut t = 0.0; let mut i = 0;
+        while t < 3.99 { let mut s = base.slots[(k + i) % n].clone(); s.bars = s.bars.min(4.0 - t); t += s.bars; slots.push(s); i += 1 }
+        let top = if self.c.mode.colour_degree().is_some() && self.c.mode != Mode::Lydian { self.dress(r, 6) } else { self.dominant(r) };
+        let l = slots.len() - 1;
+        if slots[l].bars > 1.01 { slots[l].bars -= 1.0; slots.push(Slot { bars: 1.0, chord: top }) } else { slots[l].chord = top }
+        Prog4 { slots, how: "the same chords, turned to climb to the dominant".into() }
+    }
+
     fn substitute(&self, r: &mut Rng, p: &mut Prog4) {
         let c = self.c;
         let g = c.g;
@@ -391,30 +447,32 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
     let h = H { c, ext: (g.ext + r.range(-0.22, 0.22)).clamp(0.0, 1.0), spice: g.chroma * (0.35 + 1.1 * c.dna.adventure) * if c.f.name == "Children" { 0.2 } else { 1.0 } };
     let mut mats: BTreeMap<usize, Prog4> = BTreeMap::new();
     let src = |r: &mut Rng| { let w: Vec<_> = g.prog.to_vec(); r.weighted(&w) };
-    let one_loop = matches!(g.name, "House" | "Techno" | "Trap" | "Hip-Hop" | "Funk / Disco" | "Reggae") && r.chance(0.5) || r.chance(0.12);
+    let one_loop = matches!(g.name, "House" | "Techno" | "Trap" | "Hip-Hop" | "Funk / Disco" | "Reggae") && r.chance(0.5) || r.chance(0.15);
     let main = src(r);
     let need: Vec<usize> = { let mut v: Vec<usize> = sections.iter().map(|s| s.material).collect(); v.sort(); v.dedup(); v };
     for m in &need {
         if matches!(m, 6 | 7) { continue }
-        let hook = *m == 1;
-        let firsts: Vec<i32> = mats.values().map(|p| p.slots[0].chord.root).collect();
-        let avoid = if !firsts.is_empty() && r.chance(0.7) { c.mode.scale().iter().position(|x| Some(x) == firsts.last()) } else { None };
-        let p = if one_loop && !mats.is_empty() && !matches!(*m, 3 | 5 | 8) {
-            mats.values().next().unwrap().clone()
-        } else if *m == 2 {
-            // Pre-chorus / build: climb towards the dominant.
-            // Half of them speed up the harmony on the way there.
-            let hurry = r.chance(0.5);
-            let mut p = h.root_loop(r, if hurry { 6 } else { 4 }, Some(0));
-            if hurry { for s in &mut p.slots[2..] { s.bars = 0.5 } }
-            p.how = if hurry { "climb to the dominant, chords twice as fast half way" } else { "climb to the dominant" }.into();
-            let l = p.slots.len() - 1;
-            p.slots[l].chord = if c.mode.colour_degree().is_some() && c.mode != Mode::Lydian { h.dress(r, 6) } else { h.dominant(r) };
-            h.substitute(r, &mut p);
-            p
-        } else {
-            let s = if g.name == "Blues" { if *m == 3 { Prog::Functional } else { main } } else if mats.is_empty() { main } else { src(r) };
-            h.paced(r, s, hook, avoid)
+        let whose = |m: usize| match m { 0 => "verse", 1 => "hook", 4 => "theme", _ => "main" };
+        // The first progression is the song's core; every other section grows out of it.
+        let p = match mats.iter().next().map(|(k, p)| (*k, p.clone())) {
+            None => h.paced(r, main, *m == 1, None),
+            Some((_, core)) if one_loop && !matches!(*m, 2 | 3 | 5) => core,
+            Some((_, core)) if *m == 2 => if g.name == "Blues" { core } else { h.climb(r, &core) },
+            // The middle eight of a jazz or blues tune visits other keys by tradition.
+            Some((_, core)) if matches!(main, Prog::JazzCycle | Prog::Blues) => if *m == 3 { h.paced(r, if main == Prog::Blues { Prog::Functional } else { main }, false, None) } else { core },
+            Some((k, core)) if matches!(*m, 3 | 5) => {
+                if r.chance(0.2) {
+                    // Now and then a middle section brings chords of its own, at the speed the song has set.
+                    let mut p = h.paced(r, main, false, None);
+                    let per = |p: &Prog4| p.bars() / p.slots.len() as f64;
+                    while per(&p) > per(&core) * 1.45 && p.slots.iter().all(|s| s.bars >= 1.0) { for s in &mut p.slots { s.bars /= 2.0 } }
+                    while per(&p) < per(&core) / 1.45 { for s in &mut p.slots { s.bars *= 2.0 } }
+                    p
+                } else { h.relative(r, &core, whose(k), 0.05) }
+            }
+            // A finale crowns the hook, so it stands on the hook's chords.
+            Some((k, core)) if *m == 8 => match mats.get(&1) { Some(x) => { let x = x.clone(); h.relative(r, &x, "hook", 0.8) } None => h.relative(r, &core, whose(k), 0.8) },
+            Some((k, core)) => h.relative(r, &core, whose(k), 0.4),
         };
         mats.insert(*m, p);
     }
@@ -433,13 +491,13 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
     let n = sections.len();
     let mut shift_note = String::new();
     let hooks: Vec<usize> = (0..n).filter(|i| sections[*i].kind.is_hook()).collect();
-    if c.f.form == FormKind::Song && hooks.len() >= 2 && c.f.name != "Children" && r.chance(0.12 + 0.35 * c.dna.drama) {
+    if c.f.form == FormKind::Song && hooks.len() >= 2 && c.f.name != "Children" && r.chance(0.04 + 0.16 * c.dna.drama) {
         let at = *hooks.last().unwrap();
         let k = *r.pick(&[1, 2, 2, 3]);
         for s in &mut sections[at..] { s.key_shift = k }
         shift_note = format!(" Last hook lifts {k} semitone{}.", if k > 1 { "s" } else { "" });
-    } else if (g.strict_voices || c.f.form == FormKind::Film) && r.chance(0.65) {
-        let k = if g.name == "Classical" { if c.mode.is_minor() { 3 } else { *r.pick(&[7, 7, 5]) } } else { *r.pick(&[3, -3, 4, -4, 5, 2]) };
+    } else if (g.strict_voices || c.f.form == FormKind::Film) && r.chance(0.35) {
+        let k = if g.name == "Classical" { if c.mode.is_minor() { 3 } else { *r.pick(&[7, 7, 5]) } } else { *r.pick(&[3, -3, 5, 5, 7]) };
         let mut any = false;
         for i in 0..n { if matches!(sections[i].kind, Kind::Bridge | Kind::Development) || matches!(sections[i].kind, Kind::Climax) && c.f.form == FormKind::Film && i + 1 < n { sections[i].key_shift = k; any = true } }
         if any { shift_note = format!(" Contrasting sections move {}.", match k.rem_euclid(12) { 7 => "to the dominant key", 5 => "to the subdominant key", 3 => "up a minor third", 4 => "up a major third", 9 => "down a minor third", 8 => "down a major third", _ => "up a whole step" }) }

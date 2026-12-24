@@ -38,7 +38,7 @@ They are remembered for next time and appear at the top of every instrument list
 
 ## Limits worth knowing
 
-- Version 2 composes differently from version 1, so a seed from version 1 gives a different song.
+- Version 2.1 composes differently from earlier versions, so an old seed gives a different song.
 - The singer pronounces English. Unknown words are pronounced by spelling rules. If one sounds wrong, spell it the way it sounds.
 - The voices are synthetic. Slower lines with about as many syllables as the app suggests are the clearest.
 - Windows may show a SmartScreen warning the first time, because the program is not code-signed.

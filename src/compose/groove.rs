@@ -205,14 +205,27 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
     let mut style = r.weighted(g.drums);
     if style == Drum::None && song.sections.iter().any(|s| s.layers[6] > 0.0) { style = if c.f.energy > 0.0 { Drum::Orchestral } else { Drum::Sparse } }
     let sig = Sig { clap: r.chance(0.6), ride: r.chance(0.5), waltz: r.chance(0.5), aux: *r.pick(&[56, 37, 54, 75, 39]), euc: *r.pick(&[3, 5, 7, 5, 6, 9]), rot: r.below(16), kind: r.below(12) };
-    let pats: Vec<Pat> = (0..3).map(|l| pattern(r, c, style, l, &sig)).collect();
+    // One groove for the whole song. Light sections thin it out and full ones add cymbals to it; the
+    // kick and snare underneath stay the same.
+    let pats: Vec<Pat> = {
+        let start = r.clone();
+        let core = pattern(r, c, style, 1, &sig);
+        let mut full = pattern(&mut start.clone(), c, style, 2, &sig);
+        let frame = |h: &(usize, i32, f32)| matches!(h.1, 36 | 38 | 37 | 39);
+        if !matches!(style, Drum::Metal | Drum::Orchestral) { full.hits.retain(|h| !frame(h)) }
+        for h in core.hits.iter().filter(|h| frame(h)) { if !full.hits.iter().any(|x| x.0 == h.0 && x.1 == h.1) { full.hits.push(*h) } }
+        let mut light = core.clone();
+        light.hits.retain(|h| !(h.1 == SN && h.2 < 0.4) && !(h.1 == K && h.2 < 0.7 && h.0 % 4 != 0) && !(h.1 == OH && matches!(style, Drum::Rock | Drum::Funk | Drum::Soul)));
+        for h in &mut light.hits { h.2 *= if h.1 == K { 0.95 } else { 0.85 } }
+        vec![light, core, full]
+    };
     // Change of feel: the beat drops to half time, or doubles, while the tempo stays put.
     let backbeat = matches!(style, Drum::Rock | Drum::Funk | Drum::Soul | Drum::Metal | Drum::Breaks | Drum::Chip | Drum::Synthwave | Drum::Disco | Drum::BoomBap | Drum::Train) && c.meter == Meter::M44;
     let half = pattern(r, c, Drum::HalfTime, 1, &sig);
-    let double = backbeat && c.bpm < 118.0 && r.chance(0.3);
+    let double = backbeat && c.bpm < 118.0 && r.chance(0.06);
     let fast = if double { let mut p = pats[2].clone(); p.hits.retain(|h| h.1 != SN); for s in (2..32).step_by(4) { p.hit(s, SN, 0.85) } p } else { Pat::default() };
-    let feel: Vec<u8> = { let (a, b) = (r.chance(0.5), r.chance(0.12)); let lh = song.sections.iter().rposition(|s| s.kind.is_hook());
-        song.sections.iter().enumerate().map(|(i, s)| if !backbeat { 0 } else if a && matches!(s.kind, Kind::Bridge | Kind::Breakdown | Kind::Development) { 1 } else if b && Some(i) == lh { 1 } else if double && (Some(i) == lh || s.kind == Kind::Solo) { 2 } else { 0 }).collect() };
+    let feel: Vec<u8> = { let a = r.chance(0.12); let lh = song.sections.iter().rposition(|s| s.kind.is_hook());
+        song.sections.iter().enumerate().map(|(i, s)| if !backbeat { 0 } else if a && matches!(s.kind, Kind::Bridge | Kind::Breakdown | Kind::Development) { 1 } else if double && Some(i) == lh { 2 } else { 0 }).collect() };
     let spb = c.meter.steps();
     let bb = c.meter.beats();
     let mut out: Vec<Note> = vec![];
@@ -222,14 +235,24 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
     for si in 0..n {
         let s = song.sections[si].clone();
         if s.layers[6] <= 0.0 { continue }
-        let lvl = if s.energy < 0.45 { 0 } else if s.energy < 0.8 { 1 } else { 2 };
+        let lvl = if s.energy < 0.46 { 0 } else if s.energy < 0.74 { 1 } else { 2 };
         let build = s.kind == Kind::Build;
         let v = (0.55 + 0.45 * s.energy) * c.f.drums.min(1.1);
+        // Fills announce something: most borders without a lift just play on.
+        let rise = song.sections.get(si + 1).map_or(0.0, |q| q.energy - s.energy);
+        let announce = rise > 0.06 || r.chance(0.3);
+        // Drums that were not there before come in with a short pickup and settle over a few bars.
+        let fresh = si > 0 && song.sections[si - 1].layers[6] <= 0.0 && !matches!(style, Drum::None | Drum::Sparse);
+        let parting = song.sections.get(si + 1).map_or(false, |q| q.layers[6] <= 0.0);
+        if fresh && !matches!(style, Drum::Orchestral) { let at = s.start_bar as f64 * bb; for (k, x) in [(4, CH), (3, SN), (2, SN), (1, K)] { out.push(Note::new(at - k as f64 * 0.25, 0.2, x, (0.6 - 0.07 * k as f32) * v)) } }
+        let v0 = v;
         for bar in 0..s.bars {
+            let ease = if fresh && !s.kind.is_hook() { 0.7 + 0.3 * (bar as f32 / 4.0).min(1.0) } else { 1.0 } * if parting && s.bars - bar <= 2 { 0.7 + 0.1 * (s.bars - bar) as f32 } else { 1.0 };
+            let v = v0 * ease;
             let b0 = (s.start_bar + bar) as f64 * bb;
             let last = bar == s.bars - 1;
             let prog = bar as f32 / s.bars as f32;
-            let fill = last && si + 1 < n && !build && !matches!(style, Drum::None | Drum::Sparse) || (bar % 8 == 7 && !build && r.chance(0.4 * c.dna.ornament + 0.15));
+            let fill = last && announce && si + 1 < n && !build && !matches!(style, Drum::None | Drum::Sparse) || (bar % 8 == 7 && !build && r.chance(0.4 * c.dna.ornament + 0.15));
             let cut = if fill { spb - *r.pick(&[4usize, 4, 8, 6]).min(&spb) } else { spb };
             if build {
                 // accelerating snare roll, kick drops out for the last bar
@@ -256,7 +279,7 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
                     out.push(Note::new(b0 + st as f64 / 4.0, 0.25, nt, (0.5 + 0.4 * i as f32 * step as f32 / len as f32) * v));
                 }
             }
-            if bar == 0 && s.energy > 0.55 && si > 0 && !matches!(style, Drum::Sparse | Drum::None) { out.push(Note::new(b0, 1.0, CRASH, 0.75 * v)) }
+            if bar == 0 && s.energy > 0.55 && si > 0 && s.energy > song.sections[si - 1].energy + 0.06 && !matches!(style, Drum::Sparse | Drum::None) { out.push(Note::new(b0, 1.0, CRASH, 0.75 * v)) }
             if style == Drum::Swing && lvl == 2 && bar % 4 == 0 { out.push(Note::new(b0, 0.3, BELL, 0.4)) }
         }
     }

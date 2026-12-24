@@ -150,7 +150,7 @@ impl App {
     fn save(&mut self, p: PathBuf) {
         self.settle();
         let Some(s) = &self.song else { return };
-        let pr = Project { version: 2, settings: s.settings.clone(), title: self.title.clone(), mixer: self.cfg.clone(), lyrics: self.lyrics.clone(), voice: self.voice.clone(), vocals: self.vocals };
+        let pr = Project { version: 3, settings: s.settings.clone(), title: self.title.clone(), mixer: self.cfg.clone(), lyrics: self.lyrics.clone(), voice: self.voice.clone(), vocals: self.vocals };
         match serde_json::to_string_pretty(&pr).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&p, t).map_err(|e| e.to_string())) {
             Ok(_) => { self.say(format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy())); self.file = Some(p) }
             Err(e) => self.fail(format!("The project could not be saved: {e}")),
@@ -181,7 +181,7 @@ impl App {
             lost = heal(&mut self.cfg, self.song.as_ref().unwrap());
         }
         if !lost.is_empty() { self.fail(format!("Not found: {}. A suggested instrument plays instead. Add the file again under Instruments to get it back.", lost.join(", "))) }
-        else if pr.version < 2 { self.fail("This project comes from version 1. The composer has changed since, so its seed now plays a different song. Your lyrics, voice and mix settings were kept.") }
+        else if pr.version < 3 { self.fail("This project comes from an earlier version. The composer has changed since, so its seed now plays a different song. Your lyrics, voice and mix settings were kept.") }
         self.file = Some(p.to_path_buf());
         self.push();
     }

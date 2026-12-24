@@ -94,12 +94,14 @@ pub fn plan(r: &mut Rng, c: &Ctx, st: &Settings, sections: &mut [Section], endin
     // Draw everything first so that changing the plan never disturbs the other choices.
     let u = r.f();
     let (d1, d2, d3) = (r.f(), r.f(), r.f());
-    let seeded = if u < 0.38 * free { TempoPlan::Dramatic } else if u < 0.85 * free { TempoPlan::Expressive } else if u < 1.9 * free { TempoPlan::Subtle } else { TempoPlan::Steady };
+    // Big shifts are for music that follows a story; elsewhere the seed only breathes.
+    let story = matches!(c.f.form, FormKind::Film | FormKind::Trailer) || matches!(c.g.name, "Classical" | "Cinematic");
+    let seeded = if story && u < 0.06 * free { TempoPlan::Dramatic } else if u < if story { 0.4 } else { 0.12 } * free { TempoPlan::Expressive } else if u < 1.9 * free { TempoPlan::Subtle } else { TempoPlan::Steady };
     let plan = if st.tempo == TempoPlan::Auto { seeded } else { st.tempo };
     let n = sections.len();
     let mut q = vec![1.0f32; n];
     let mut told: Vec<String> = vec![];
-    let a = match plan { TempoPlan::Subtle => 0.012 + 0.02 * d1, TempoPlan::Expressive => 0.035 + 0.05 * d1, TempoPlan::Dramatic => 0.012 + 0.015 * d1, _ => 0.0 };
+    let a = match plan { TempoPlan::Subtle => 0.008 + 0.012 * d1, TempoPlan::Expressive => 0.025 + 0.03 * d1, TempoPlan::Dramatic => 0.012 + 0.015 * d1, _ => 0.0 };
     if a > 0.0 {
         let (push, side, drift) = (if d2 < 0.55 { 0.6 } else { -1.2 }, if d3 < 0.5 { 1.5 } else { -1.8 }, a * 0.9 * r.f());
         for (i, s) in sections.iter().enumerate() {

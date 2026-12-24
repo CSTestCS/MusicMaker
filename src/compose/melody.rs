@@ -17,6 +17,7 @@ const CELLS6: &[(Cell, f32, f32)] = &[
     (&[6], 0.0, 0.0), (&[4, 2], 0.3, 0.1), (&[2, 4], 0.3, 0.5), (&[2, 2, 2], 0.55, 0.0), (&[3, 1, 2], 0.6, 0.2), (&[2, 1, 1, 2], 0.8, 0.2), (&[-2, 2, 2], 0.35, 0.4), (&[-2, 4], 0.1, 0.6), (&[3, 3], 0.3, 0.9), (&[1, 1, 2, 2], 0.85, 0.2),
 ];
 
+#[derive(Clone)]
 struct Vocab { c4: Vec<Cell>, c8: Vec<Cell>, c6: Vec<Cell> }
 
 fn vocab(r: &mut Rng, dens: f32, syn: f32) -> Vocab {
@@ -106,6 +107,27 @@ fn contour(r: &mut Rng, c: &Ctx, n: usize, shape: usize, amp: f32) -> Vec<i32> {
         out.push(cur);
     }
     out
+}
+
+/// A relative of a tune that has been heard: it keeps the rhythm, the opening or the outline, and changes the rest.
+fn sibling(g: &Motif, own: Motif, t: usize, c: &Ctx, r: &mut Rng) -> Motif {
+    let outline = |n: usize| (0..n).map(|i| g.steps[i * g.steps.len() / n]).collect::<Vec<i32>>();
+    match t % 4 {
+        // same rhythm, new line
+        0 | 1 => { let k = SHAPES.iter().position(|x| *x == own.shape).unwrap(); Motif { on: g.on.clone(), steps: contour(r, c, g.on.len(), k, 1.5 + 3.5 * c.dna.leap.max(0.15)), shape: own.shape } }
+        // same opening, new ending
+        2 => {
+            let cut = g.on[g.on.len() / 2].0;
+            let (mut on, mut steps) = (vec![], vec![]);
+            for (o, s) in g.on.iter().zip(&g.steps).filter(|x| x.0.0 < cut) { on.push(*o); steps.push(*s) }
+            if let Some(l) = on.last_mut() { l.1 = l.1.min(cut - l.0) }
+            let from = steps.last().copied().unwrap_or(0); let first = own.on.iter().position(|o| o.0 >= cut);
+            if let Some(f) = first { for (o, s) in own.on[f..].iter().zip(&own.steps[f..]) { on.push(*o); steps.push(from + s - own.steps[f] + r.int(-1, 1)) } }
+            if on.is_empty() { own } else { Motif { on, steps, shape: g.shape } }
+        }
+        // same outline, new rhythm
+        _ => { let steps = outline(own.on.len()); Motif { on: own.on, steps, shape: g.shape } }
+    }
 }
 
 fn transform(m: &Motif, how: &str, r: &mut Rng) -> Motif {
@@ -295,13 +317,15 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
     let chords = song.chords.clone();
     let voc_v = vocab(r, dens, syn);
     let hook_dens = (dens * r.range(0.55, 1.1)).min(1.0);
-    let voc_h = vocab(r, hook_dens, syn);
+    // Verse and hook speak the same rhythmic language in most songs.
+    let voc_h = { let v = vocab(r, hook_dens, syn); if r.chance(0.8) { voc_v.clone() } else { v } };
     let solo_v = vocab(r, (dens + 0.35).min(1.0), syn);
     let mut cache: HashMap<(usize, bool), Mel> = HashMap::new();
     let mut seeds_used = vec![];
     let sections = song.sections.clone();
     let mut phrases: Vec<Phrase> = vec![];
     let mut first_verse: Option<Motif> = None;
+    let mut germ: Option<(Vec<Motif>, usize)> = None;
     let mut first_hook: Option<Motif> = None;
     let last_hook = sections.iter().rposition(|s| s.kind.is_hook());
     let mut told: Vec<String> = vec![];
@@ -320,6 +344,8 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
         if !cache.contains_key(&key) {
             let v = if solo { &solo_v } else if hook { &voc_h } else { &voc_v };
             // Audition motifs against the real harmony and keep a well-scoring pair.
+            // Every tune after the first is grown from it.
+            let kin = !solo && r.chance(0.9);
             let mut motifs = vec![];
             for mi in 0..2 {
                 let mut cand: Vec<(f32, Motif)> = vec![];
@@ -337,8 +363,7 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
                     let amp = 1.5 + 3.5 * c.dna.leap.max(0.15) + if solo { 1.5 } else { 0.0 };
                     let steps = contour(r, c, on.len(), shape, amp);
                     let mut m = Motif { on, steps, shape: SHAPES[shape] };
-                    // The hook may grow out of the verse motif, which ties the song together.
-                    if t < 6 && mi == 0 && hook { if let Some(vm) = &first_verse { m.steps = transform(vm, *r.pick(&["inversion", "retrograde", "sequence up"]), r).steps.iter().cycle().take(m.on.len()).cloned().collect() } }
+                    if let Some((g0, _)) = germ.as_ref().filter(|_| kin) { m = sibling(&g0[mi], m, t, c, r) }
                     let ns = fit.realise(&m, start + (mi * ub) as f64 * c.meter.beats() * if units > 1 { 1.0 } else { 0.0 }, 0, 0, 0.0, r);
                     let nn = ns.len() as f32 / (ulen as f32);
                     let mut sc = fit.critic(&ns) - (nn - (0.5 + 1.6 * if solo { 1.0 } else { dens })).abs() * 0.5;
@@ -351,7 +376,7 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
             }
             // Contrasting sections grow from what has already been heard.
             let mut grown = "";
-            if matches!(s.material, 3 | 5 | 7 | 8) && !solo && r.chance(0.6) {
+            if matches!(s.material, 3 | 5 | 7 | 8) && !solo && r.chance(0.85) {
                 let src = if s.material == 8 { first_hook.as_ref() } else if r.chance(0.5) { first_hook.as_ref().or(first_verse.as_ref()) } else { first_verse.as_ref() };
                 if let Some(m) = src {
                     grown = *r.pick(match s.material { 5 => &["diminished", "fragment", "inversion", "sequence up"][..], 7 | 8 => &["augmented", "augmented", "inversion"][..], _ => &["inversion", "retrograde", "augmented", "fragment"][..] });
@@ -362,7 +387,7 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
             if hook && !solo && r.chance(0.65) { leap = signature_leap(&mut motifs[0], r) }
             if hook && first_hook.is_none() { first_hook = Some(motifs[0].clone()) }
             if first_verse.is_none() { first_verse = Some(motifs[0].clone()) }
-            let plan = loop { let p = r.below(PLANS.len()); if !seeds_used.contains(&p) || seeds_used.len() >= PLANS.len() { break p } };
+            let plan = if let Some((_, p)) = germ.as_ref().filter(|_| kin && r.chance(0.4)) { *p } else { loop { let p = r.below(PLANS.len()); if !seeds_used.contains(&p) || seeds_used.len() >= PLANS.len() { break p } } };
             seeds_used.push(plan);
             let lift = *r.pick(&[[0, 1, 2, 0], [0, 0, 2, 1], [0, 2, 1, 0], [1, 0, 2, 0], [0, -1, 1, 0], [0, 1, 3, 1]]);
             let nm = if s.material == 8 { "Finale" } else if solo { "Solo" } else if hook { "Hook" } else { s.kind.name() };
@@ -373,6 +398,7 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
                 if grown.is_empty() { String::new() } else { format!(", {} from an earlier tune", if grown == "inversion" { "inverted" } else if grown == "retrograde" { "reversed" } else if grown == "fragment" { "a fragment" } else if grown == "sequence up" { "sequenced" } else { grown }) },
                 if leap > 0 { format!(", signature leap of a {}", ["", "", "", "fourth", "fifth", "sixth", "", "octave"][leap as usize]) } else { String::new() },
                 if tl > 0.0 { ", phrases rise then fall" } else { "" }, if pickup > 0 { format!(", {pickup}-note pickup") } else { String::new() }));
+            if germ.is_none() && !solo { germ = Some((motifs.clone(), plan)) }
             cache.insert(key, Mel { motifs, plan, lift, tilt: tl, pickup });
         }
         let mel = &cache[&key];
@@ -405,7 +431,9 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
             for n in &mut ns { n.vel *= 0.72 + 0.3 * s.energy }
             let mut p = Phrase { start: st, len: ulen, section: si, notes: ns };
             // Pickup: short notes that lead into the downbeat, borrowed from the previous phrase's breath.
-            let up = mel.pickup as f64 * 0.5;
+            // Most sections are led into, so that the tune crosses the border.
+            let pk = if u == 0 && si > 0 && mel.pickup == 0 && !solo && c.f.form != FormKind::Drift && r.chance(0.6) { 2 } else { mel.pickup };
+            let up = pk as f64 * 0.5;
             if up > 0.0 && (u % 2 == 0 || r.chance(0.5)) && p.notes[0].start - st < 0.01 && st - up > 0.0 && phrases.last().map_or(false, |q| q.start + q.len > st - 1e-6 && q.notes.iter().filter(|n| n.start < st - up - 0.2).count() >= 2) {
                 let q = phrases.last_mut().unwrap();
                 q.notes.retain(|n| n.start < st - up - 0.2);
@@ -415,7 +443,7 @@ pub fn build(r: &mut Rng, c: &Ctx, song: &mut Song) {
                 let from = if q.notes.last().unwrap().pitch > first.pitch { 1 } else { -1 };
                 let ch = fit.chord_at(st); let sc = chord_scale(c.mode, &ch.chord); let ton = fit.tonic(ch.key);
                 let home = (-14..21).min_by_key(|k| (ton + idx_to_pitch(&sc, *k) - first.pitch).abs()).unwrap();
-                for j in (1..=mel.pickup).rev() { p.notes.insert(mel.pickup - j, Note::new(st - j as f64 * 0.5, 0.48, ton + idx_to_pitch(&sc, home + from * j as i32), first.vel * (0.72 + 0.05 * (mel.pickup - j) as f32))) }
+                for j in (1..=pk).rev() { p.notes.insert(pk - j, Note::new(st - j as f64 * 0.5, 0.48, ton + idx_to_pitch(&sc, home + from * j as i32), first.vel * (0.72 + 0.05 * (pk - j) as f32))) }
                 p.start -= up; p.len += up;
             }
             phrases.push(p);

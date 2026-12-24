@@ -125,6 +125,8 @@ pub struct Section {
     pub layers: [f32; 8],
     /// Layers that wait until the second half of the section.
     pub late: [bool; 8],
+    /// Layers carried over from the section before that leave half way.
+    pub leave: [bool; 8],
     /// Beats of silence from the band at the end of the section.
     pub stop: f64,
     /// Loudness change across the section, as a fraction.

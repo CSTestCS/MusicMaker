@@ -8,7 +8,8 @@ pub fn bass(r: &mut Rng, c: &Ctx, song: &mut Song, kicks: &[f64]) {
     let g = c.g;
     let style = r.weighted(g.bass);
     // a hook section may switch to a busier relative of the main style
-    let alt = if r.chance(0.35) { r.weighted(g.bass) } else { style };
+    // The hook may use a busier relative of the same line, never an unrelated one.
+    let alt = if r.chance(0.35) { match style { Bass::Root => Bass::Pulse, Bass::RootFifth => Bass::Pulse, Bass::Pulse => Bass::Octave, Bass::Pedal => Bass::Root, Bass::Offbeat => Bass::Octave, o => o } } else { style };
     let bb = c.meter.beats();
     let spb = c.meter.steps();
     let acc = |s: usize| c.accent[s % c.accent.len()];
@@ -134,6 +135,26 @@ pub fn bass(r: &mut Rng, c: &Ctx, song: &mut Song, kicks: &[f64]) {
             Bass::Acid => for (t, k) in steps() { let q = k % 16; if acid[q] { let p = acid_p[q]; let p = if p == 3 { third } else if p == 1 { if c.mode.scale()[1] == 1 { 1 } else { 0 } } else { p }; put(t, if acid[(q + 1) % 16] { 0.24 } else { 0.4 }, root + p, 0.5 + 0.45 * acc(k), if q % 5 == 3 { root } else { 0 }) } },
         }
     }
+    // Walk into the next section, so that the bass ties the two together.
+    if !matches!(style, Bass::Pedal | Bass::Walking | Bass::Dub) {
+        for i in 1..song.sections.len() {
+            let at = song.sections[i].start_bar as f64 * bb;
+            if song.sections[i - 1].layers[5] <= 0.0 || song.sections[i].layers[5] <= 0.0 || !r.chance(0.6) { continue }
+            let Some(to) = out.iter().filter(|n| n.start >= at - 1e-6).min_by(|a, b| a.start.total_cmp(&b.start)).map(|n| n.pitch) else { continue };
+            let ev = &ch[ch.partition_point(|c| c.start < at - 0.01).saturating_sub(1)];
+            if ev.dur < 1.99 { continue }
+            let from = out.iter().filter(|n| n.start < at - 1.01).max_by(|a, b| a.start.total_cmp(&b.start)).map_or(to, |n| n.pitch);
+            let dir = if from > to || to - 4 < 28 { 1 } else { -1 };
+            let sc = chord_scale(c.mode, &ev.chord);
+            let step = |p: i32| { let mut p = p + dir; while !sc.iter().any(|x| (*x - p + ev.key).rem_euclid(12) == 0) { p += dir } p };
+            let near = step(to); let far = step(near);
+            out.retain(|n| n.start < at - 1.01 || n.start >= at - 1e-6);
+            for n in out.iter_mut() { if n.start < at - 1.0 && n.start + n.dur > at - 1.0 { n.dur = at - 1.0 - n.start } }
+            let v = 0.68 + 0.2 * song.sections[i].energy;
+            out.push(Note::new(at - 1.0, 0.47, far, v)); out.push(Note::new(at - 0.5, 0.47, near, v));
+        }
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
     song.tracks[5] = out;
     let nm = |b: Bass| match b { Bass::Root => "sustained roots", Bass::Pulse => "eighth-note pulse", Bass::Offbeat => "offbeat bass", Bass::Octave => "octave bounce", Bass::Walking => "walking line", Bass::Sub808 => "808 locked to the kick",
         Bass::Arp => "arpeggiated bass", Bass::RootFifth => "root–fifth alternation", Bass::Riff => "accent-built riff", Bass::Pedal => "pedal point", Bass::Tumbao => "tumbao (anticipated bass)", Bass::Dub => "dub line with rests", Bass::Reese => "long reese notes", Bass::Melodic => "stepwise connecting line", Bass::Acid => "acid sequence" };
@@ -151,7 +172,7 @@ pub fn bass(r: &mut Rng, c: &Ctx, song: &mut Song, kicks: &[f64]) {
 pub fn chords(r: &mut Rng, c: &Ctx, song: &mut Song) {
     let g = c.g;
     let style = r.weighted(g.comp);
-    let alt = if r.chance(0.55) { r.weighted(g.comp) } else { style };
+    let alt = if r.chance(0.4) { match style { Comp::Block => Comp::Quarter, Comp::Ballad => Comp::Broken, Comp::Broken => Comp::Ballad, Comp::Alberti => Comp::Broken, Comp::Charleston => Comp::Stab, Comp::Pump => Comp::Gate, o => o } } else { style };
     let spb = c.meter.steps();
     let n2 = spb * 2;
     let bb = c.meter.beats();

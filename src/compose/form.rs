@@ -144,7 +144,7 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
             if p > 0 && !matches!(kinds[p - 1], Breakdown | Interlude) { kinds.insert(p, Breakdown); twists.push("breakdown before the last chorus") }
         }
         if r.chance(0.2) && kinds.last() == Some(&Outro) { *kinds.last_mut().unwrap() = Tag; twists.push("tag ending") }
-    } else if r.chance(0.3) && kinds.len() > 4 {
+    } else if r.chance(0.12) && kinds.len() > 4 {
         let p = r.int(1, kinds.len() as i32 - 2) as usize;
         kinds.insert(p, *r.pick(&[Interlude, Bridge])); twists.push("extra episode")
     }
@@ -152,7 +152,10 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
     let target_bars = secs as f64 / bar_secs;
     let blues = c.g.name == "Blues" && secs > 50;
     let sizes: &[usize] = if blues { &[12, 12, 24] } else if matches!(c.f.form, FormKind::Jingle) { &[4, 8] } else { &[8, 16, 32] };
-    let tot = |k: &[Kind], u: usize| k.iter().map(|x| ((rel(*x) * u as f32) as usize).max(2) as f64).sum::<f64>();
+    // Room for a section to unfold: verses, then hooks, may run to twice the unit before any new section is added.
+    let wide = |k: Kind, w: u8| 1 + (w > 0 && matches!(k, Verse | Theme | Solo | Development) || w > 1 && matches!(k, Chorus | Drop | Climax)) as usize;
+    let span = |k: &[Kind], u: usize, w: u8| k.iter().map(|x| (((rel(*x) * u as f32) as usize).max(2) * wide(*x, w)) as f64).sum::<f64>();
+    let tot = |k: &[Kind], u: usize| span(k, u, 0);
     let mut unit = *sizes.iter().min_by(|a, b| (tot(&kinds, **a) - target_bars).abs().total_cmp(&(tot(&kinds, **b) - target_bars).abs())).unwrap();
     // Trim or extend whole sections until the length is close to the target.
     let mut guard = 0;
@@ -167,7 +170,9 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         if finale && kinds[p] == Climax && kinds.iter().filter(|k| **k == Climax).count() <= 1 { continue }
         kinds.remove(p);
     }
-    while tot(&kinds, unit) < target_bars * 0.8 && guard < 40 {
+    let mut w = 0u8;
+    while w < 2 && !blues && unit as f64 * 2.0 * bar_secs < 46.0 && !matches!(c.f.form, FormKind::Jingle | FormKind::Short) && span(&kinds, unit, w) < target_bars * 0.8 && span(&kinds, unit, w + 1) < target_bars * 1.25 { w += 1 }
+    while span(&kinds, unit, w) < target_bars * 0.8 && guard < 40 {
         guard += 1;
         // Songs that build towards an ending grow before it, all others after their last full section.
         let builds = c.f.form == FormKind::Song && (finale || cumulative);
@@ -190,15 +195,15 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
     let n = kinds.len();
     let odd = r.chance(0.08 + 0.22 * c.dna.adventure) && !blues && !matches!(c.f.form, FormKind::Dance | FormKind::Short | FormKind::Jingle);
     // A second verse at half length keeps things moving; a last hook at double length pays them off.
-    let telescope = c.f.form == FormKind::Song && unit >= 16 && !blues && r.chance(0.35);
-    let payoff = matches!(c.f.form, FormKind::Song | FormKind::Dance) && unit <= 16 && !blues && !finale && r.chance(0.3);
+    let telescope = c.f.form == FormKind::Song && (unit >= 16 || w > 0) && !blues && r.chance(0.35);
+    let payoff = matches!(c.f.form, FormKind::Song | FormKind::Dance) && unit <= 16 && w < 2 && !blues && !finale && r.chance(0.3);
     let last_hook = kinds.iter().rposition(|k| k.is_hook());
     let second_verse = kinds.iter().enumerate().filter(|x| *x.1 == Verse).nth(1).map(|x| x.0).filter(|i| kinds[i - 1] != Verse);
     if telescope && second_verse.is_some() { twists.push("shortened second verse") }
     if payoff && last_hook.map_or(false, |h| h > 2) { twists.push("double-length last hook") }
     let mut bar = 0;
     for (i, k) in kinds.iter().enumerate() {
-        let mut bars = ((rel(*k) * unit as f32) as usize).max(2);
+        let mut bars = ((rel(*k) * unit as f32) as usize).max(2) * wide(*k, w);
         if blues && matches!(k, Intro | Outro | Tag | Interlude) { bars = 4 }
         if bars % 2 == 1 { bars += 1 }
         if odd && matches!(k, Bridge | Interlude | Tag | Development | Intro) && bars >= 4 { bars += 2 }
@@ -211,10 +216,12 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
         let mut e = base_energy(*k) + c.f.energy * 0.4 + (arc - 0.5) * (0.1 + 0.2 * c.dna.drama) + pass as f32 * 0.04;
         if c.f.variety < 0.4 { e = 0.5 + (e - 0.5) * 0.55 + c.f.energy * 0.3 }
         if c.f.form == FormKind::Trailer { e += arc * 0.15 }
+        // One band plays the whole song: sections differ in degree.
+        if !matches!(c.f.form, FormKind::Dance | FormKind::Trailer) { e = 0.58 + (e - 0.58) * 0.72 }
         let many = kinds.iter().filter(|x| *x == k).count() > 1;
         sections.push(Section {
             kind: *k, label: { let n = if mat == 8 { "Finale" } else { k.name() }; if many { format!("{n} {num}") } else { n.to_string() } }, start_bar: bar, bars,
-            energy: e.clamp(0.08, 1.0), material: mat, key_shift: 0, pass, layers: [0.0; 8], late: [false; 8], stop: 0.0, swell: 0.0, last: i == n - 1, bpm: c.bpm,
+            energy: e.clamp(0.08, 1.0), material: mat, key_shift: 0, pass, layers: [0.0; 8], late: [false; 8], leave: [false; 8], stop: 0.0, swell: 0.0, last: i == n - 1, bpm: c.bpm,
         });
         bar += bars;
     }
@@ -225,6 +232,11 @@ pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Se
             sections[h].energy = top;
             for s in sections[..h].iter_mut() { s.energy = s.energy.min(top - 0.05 - 0.07 * c.dna.drama) }
         }
+    }
+    // Neighbours stay within reach of each other: quiet sections next to loud ones keep some of their drive.
+    if !matches!(c.f.form, FormKind::Dance | FormKind::Trailer) {
+        for i in 1..n { let e = sections[i - 1].energy - 0.24; sections[i].energy = sections[i].energy.max(e) }
+        for i in (1..n).rev() { let e = sections[i].energy - 0.26; sections[i - 1].energy = sections[i - 1].energy.max(e) }
     }
     let ending = r.weighted(c.f.endings);
     let sk: Vec<String> = sections.iter().map(|s| format!("{} ({})", s.label, s.bars)).collect();
@@ -277,7 +289,7 @@ pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], cumulative: bool,
             if s.kind.is_hook() && matches!(l, 2 | 5) { on = true }
             if s.kind.is_hook() && l == 6 && present[6] { on = true }
             if c.f.form == FormKind::Dance && l == 6 && matches!(s.kind, Intro | Outro) { on = true }
-            s.layers[l] = if on { (0.55 + 0.5 * s.energy).min(1.0) } else { 0.0 };
+            s.layers[l] = if on { 0.72 + 0.28 * s.energy } else { 0.0 };
         }
         // never leave a section without harmony
         if s.layers[2] + s.layers[3] + s.layers[4] == 0.0 { s.layers[if present[3] && r.chance(0.5) { 3 } else { 2 }] = 0.6 }
@@ -323,19 +335,65 @@ pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], cumulative: bool,
     let grow = r.chance(0.65);
     let mut grew = false;
     for s in sections.iter_mut().filter(|s| s.bars >= 8 && !s.kind.is_hook()) {
-        let can: Vec<usize> = [7usize, 4, 1, 3, 6, 5].into_iter().filter(|l| s.layers[*l] > 0.0).collect();
+        let can: Vec<usize> = [7usize, 4, 1, 3].into_iter().filter(|l| s.layers[*l] > 0.0).collect();
         let sounding = s.layers.iter().filter(|x| **x > 0.0).count();
         if grow && sounding > 3 && !can.is_empty() && r.chance(0.7) { let l = can[r.below(can.len().min(3))]; if [2, 3, 4].iter().any(|x| *x != l && s.layers[*x] > 0.0) { s.late[l] = true; grew = true } }
     }
     if grew { told.push("long sections gain a layer half way".into()) }
     // A breath before a hook makes the arrival land.
-    let stop_p = if matches!(c.f.form, FormKind::Bed | FormKind::Drift) || c.f.drums < 0.4 { 0.0 } else { 0.2 + 0.45 * c.dna.drama };
+    let stop_p = if matches!(c.f.form, FormKind::Bed | FormKind::Drift) || c.f.drums < 0.4 { 0.0 } else { 0.05 + 0.2 * c.dna.drama };
     let gap = *r.pick(&[1.0, 1.0, 2.0, c.meter.beats()]);
     let mut stops = 0;
     for i in 1..n {
         if sections[i].kind.is_hook() && !sections[i - 1].kind.is_hook() && sections[i - 1].bars >= 4 && r.chance(stop_p) { sections[i - 1].stop = gap; stops += 1 }
     }
     if stops > 0 { told.push(format!("the band stops for {} before {}", if gap >= c.meter.beats() { "a bar".into() } else { format!("{gap:.0} beat{}", if gap > 1.0 { "s" } else { "" }) }, if stops > 1 { "hooks" } else { "a hook" })) }
+    // Bass and drums hold the song together. Once in, they stay to the end, apart from one breather.
+    {
+        let dance = matches!(c.f.form, FormKind::Dance | FormKind::Trailer);
+        let first = (0..n).find(|i| sections[*i].kind != Intro).unwrap_or(0);
+        let peak = hooks.last().copied().unwrap_or(n - 1);
+        if !cumulative {
+            if g.strict_voices { if r.chance(0.5) { sections[first].layers[5] = sections[first].layers[5].max(0.8) } } else { sections[first].layers[5] = sections[first].layers[5].max(0.85) }
+            if present[6] && c.f.drums >= 0.4 && !g.strict_voices && r.chance(0.75) { sections[first].layers[6] = sections[first].layers[6].max(0.85) }
+        }
+        let mut rest = r.chance(0.5);
+        for l in [5usize, 6] {
+            if !present[l] { continue }
+            let Some(a) = (0..n).find(|i| sections[*i].layers[l] > 0.0 && sections[*i].kind != Intro) else { continue };
+            let z = (a..n).rev().find(|i| sections[*i].layers[l] > 0.0).unwrap_or(a).max(peak);
+            for i in a..=z {
+                if sections[i].layers[l] > 0.0 || cumulative && i <= peak { continue }
+                let breather = matches!(sections[i].kind, Breakdown | Interlude);
+                if breather && l == 6 && dance { continue }
+                if breather && l == 6 && rest { rest = false; continue }
+                sections[i].layers[l] = 0.8;
+            }
+        }
+        // An ending thins out; it does not lose its floor.
+        for i in peak.max(1)..n { if sections[i].layers[5] <= 0.0 && sections[i].layers[6] <= 0.0 && sections[i - 1].layers[5] > 0.0 { sections[i].layers[5] = 0.8 } }
+    }
+    // Parts carry over the borders: only one or two may change at once. Others wait for the middle
+    // of the section, or play on.
+    let mut held = 0;
+    for i in 1..n {
+        let end = |s: &Section, l: usize| s.layers[l] > 0.0 && !s.leave[l];
+        let turn = |k: Kind| k.is_hook() || matches!(k, Breakdown | Intro | Build);
+        let cap = if turn(sections[i].kind) || turn(sections[i - 1].kind) { 2 } else { 1 };
+        let mut moved: Vec<usize> = (1..8).filter(|l| end(&sections[i - 1], *l) != (sections[i].layers[*l] > 0.0 && !sections[i].late[*l])).collect();
+        if moved.len() <= cap { continue }
+        // The rhythm section leads a change; colours follow.
+        let hook = sections[i].kind.is_hook();
+        moved.sort_by_key(|l| match (*l, hook) { (6, _) => 0, (5, true) => 1, (2, true) => 2, (4, _) => 3, (1, _) => 4, (3, _) => 5, (7, _) => 6, _ => 7 });
+        for l in moved.split_off(cap) {
+            held += 1;
+            let was = sections[i - 1].layers[l];
+            let s = &mut sections[i];
+            if s.layers[l] > 0.0 { if s.bars >= 4 { s.late[l] = true } else { s.layers[l] = 0.0 } }
+            else { s.layers[l] = was * 0.92; if s.bars >= 8 { s.leave[l] = true } }
+        }
+    }
+    if held > 0 { told.push("parts enter and leave one or two at a time".into()) }
     // Loudness moves inside sections too.
     for i in 0..n {
         let rise = sections.get(i + 1).map_or(-0.15, |x| x.energy - sections[i].energy);
@@ -351,14 +409,24 @@ pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], cumulative: bool,
     });
 }
 
-/// Applies what `arrange` planned inside sections: late entries, stops and swells.
-fn shape_note(s: &Section, bb: f64, l: usize, n: &mut Note) -> bool {
-    let (a, len) = (s.start_bar as f64 * bb, s.bars as f64 * bb);
+/// Applies what `arrange` planned inside sections: late entries, early exits, stops, swells, and colours that fade in and out.
+fn shape_note(secs: &[Section], i: usize, bb: f64, l: usize, n: &mut Note) -> bool {
+    let s = &secs[i];
+    let (a, len, half) = (s.start_bar as f64 * bb, s.bars as f64 * bb, (s.bars / 2) as f64 * bb);
     let x = n.start - a;
-    if s.late[l] && x < (s.bars / 2) as f64 * bb - 0.01 { return false }
+    if s.late[l] && x < half - 0.01 { return false }
+    if s.leave[l] { if x >= half - 0.01 { return false } n.dur = n.dur.min(half - x) }
     if s.stop > 0.0 && l >= 2 {
         if x >= len - s.stop - 0.01 { return false }
         if x + n.dur > len - s.stop { n.dur = len - s.stop - x }
+    }
+    if matches!(l, 1 | 3 | 4 | 7) {
+        let (from, to) = (if s.late[l] { half } else { 0.0 }, if s.leave[l] { half } else { len });
+        let ramp = (4.0 * bb).min((to - from) / 2.0).max(0.01);
+        let new = s.late[l] || i > 0 && (secs[i - 1].layers[l] <= 0.0 || secs[i - 1].leave[l]);
+        let ends = s.leave[l] || secs.get(i + 1).map_or(false, |q| q.layers[l] <= 0.0 || q.late[l]);
+        if new { n.vel *= 0.45 + 0.55 * ((x - from) / ramp).clamp(0.0, 1.0) as f32 }
+        if ends { n.vel *= 0.45 + 0.55 * ((to - x) / ramp).clamp(0.0, 1.0) as f32 }
     }
     n.vel *= 1.0 + s.swell * ((x / len) as f32 - 0.5);
     true
@@ -372,7 +440,7 @@ pub fn shape(song: &mut Song) {
             if n.start >= end - 1e-6 { return true }
             let bar = (n.start / bb + 1e-6) as usize;
             let i = secs.iter().rposition(|s| s.start_bar <= bar).unwrap_or(0);
-            shape_note(&secs[i], bb, l, n)
+            shape_note(&secs, i, bb, l, n)
         });
     }
     // The first beat after a stop is marked by the whole band.
@@ -391,7 +459,7 @@ pub fn effects(song: &mut Song) {
         let (p, s) = (&song.sections[i - 1], &song.sections[i]);
         let at = s.start_bar as f64 * bb;
         let jump = s.energy - p.energy;
-        if jump > 0.18 {
+        if jump > 0.2 {
             if electronic || song.genre().name == "Cinematic" { fx.push(Fx::Impact { at }) }
             let len = (p.bars as f64 * bb).min(if p.kind == Build { 8.0 * bb } else { 2.0 * bb });
             if electronic { fx.push(Fx::Riser { start: at - len, len }) } else { fx.push(Fx::Swell { end: at, len: bb.min(4.0) }) }
