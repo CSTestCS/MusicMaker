@@ -10,7 +10,7 @@ use crate::audio::{import, instruments, mix::*, Buf};
 use crate::compose::{profile::*, tempo::{self, TempoPlan}, *};
 use crate::export::{self, video::Scene, Tags};
 use crate::theory::{ALL_MODES, NOTE_NAMES};
-use crate::voice::{align::Score, VoiceCfg, PRESETS};
+use crate::voice::{align::Score, effects::Effects, VoiceCfg, PRESETS};
 use eframe::egui::{self, *};
 use engine::{Engine, Want};
 use player::Player;
@@ -31,7 +31,7 @@ enum Ask { Export, Save, SaveAs, Open, AddFiles, AddFolder }
 /// Everything needed to bring a song back exactly.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Project { version: u32, settings: Settings, title: String, mixer: Vec<TrackCfg>, lyrics: String, voice: VoiceCfg, vocals: bool }
+struct Project { version: u32, settings: Settings, title: String, mixer: Vec<TrackCfg>, lyrics: String, voice: VoiceCfg, effects: Effects, vocals: bool }
 
 type Imported = Vec<Result<Vec<import::User>, String>>;
 
@@ -44,6 +44,9 @@ pub struct App {
     cfg: Vec<TrackCfg>,
     lyrics: String,
     voice: VoiceCfg,
+    effects: Effects,
+    /// The effects half of the Vocals tab is showing.
+    fx_open: bool,
     vocals: bool,
     preset: Option<usize>,
     keep: bool,
@@ -81,7 +84,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, open: Vec<PathBuf>) -> App {
         theme::install(&cc.egui_ctx);
         let mut a = App {
-            set: Settings { seed: random_seed(), ..Default::default() }, song: None, title: String::new(), cfg: vec![TrackCfg::default(); STEMS], lyrics: String::new(), voice: PRESETS[0].1.clone(), vocals: true, preset: Some(0),
+            set: Settings { seed: random_seed(), ..Default::default() }, song: None, title: String::new(), cfg: vec![TrackCfg::default(); STEMS], lyrics: String::new(), voice: PRESETS[0].1.clone(), effects: Effects::default(), fx_open: false, vocals: true, preset: Some(0),
             keep: false, tab: Tab::Frame, recent: vec![], engine: Engine::new(cc.egui_ctx.clone()), player: Player::new(), timeline: Default::default(), mix: None, score: Default::default(), due: None, autoplay: false, toast: None, ask: None, file: None,
             format: Format::Mp4Video, kbps: 256, job: None, exported: None, credits: false, appeal: None, pending: None, heard: None, importing: None, lost: Default::default(), find: String::new(),
         };
@@ -133,7 +136,7 @@ impl App {
 
     fn push(&mut self) {
         self.due = None;
-        if let Some(s) = &self.song { self.engine.request(Want { song: s.clone(), cfg: self.cfg.clone(), lyrics: if self.vocals { self.lyrics.clone() } else { String::new() }, voice: self.voice.clone() }) }
+        if let Some(s) = &self.song { self.engine.request(Want { song: s.clone(), cfg: self.cfg.clone(), lyrics: if self.vocals { self.lyrics.clone() } else { String::new() }, voice: self.voice.clone(), effects: self.effects.clone() }) }
     }
     /// Re-render shortly, once the user has stopped changing things.
     fn soon(&mut self, ms: u64) { self.due = Some(Instant::now() + Duration::from_millis(ms)) }
@@ -151,7 +154,7 @@ impl App {
     fn save(&mut self, p: PathBuf) {
         self.settle();
         let Some(s) = &self.song else { return };
-        let pr = Project { version: 4, settings: s.settings.clone(), title: self.title.clone(), mixer: self.cfg.clone(), lyrics: self.lyrics.clone(), voice: self.voice.clone(), vocals: self.vocals };
+        let pr = Project { version: 4, settings: s.settings.clone(), title: self.title.clone(), mixer: self.cfg.clone(), lyrics: self.lyrics.clone(), voice: self.voice.clone(), effects: self.effects.clone(), vocals: self.vocals };
         match serde_json::to_string_pretty(&pr).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&p, t).map_err(|e| e.to_string())) {
             Ok(_) => { self.say(format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy())); self.file = Some(p) }
             Err(e) => self.fail(format!("The project could not be saved: {e}")),
@@ -166,7 +169,7 @@ impl App {
         s.key = s.key.map(|k| k.rem_euclid(12)); s.length = s.length.map(|l| l.clamp(10, 600));
         s.section_bpm.retain(|_, b| b.is_finite()); for b in s.section_bpm.values_mut() { *b = b.clamp(tempo::MIN_BPM, tempo::MAX_BPM) }
         pr.voice.singer = pr.voice.singer.min(3); pr.voice.harmony_kind = pr.voice.harmony_kind.min(4); pr.voice.octave = pr.voice.octave.clamp(-1, 1);
-        self.set = pr.settings; self.lyrics = pr.lyrics; self.vocals = pr.vocals; self.voice = pr.voice;
+        self.set = pr.settings; self.lyrics = pr.lyrics; self.vocals = pr.vocals; self.voice = pr.voice; pr.effects.repair(); self.effects = pr.effects;
         self.preset = PRESETS.iter().position(|x| x.1 == self.voice);
         let keep = std::mem::replace(&mut self.keep, false);
         self.build(true);

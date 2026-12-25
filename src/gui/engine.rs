@@ -3,12 +3,12 @@
 
 use crate::audio::{mix::*, Buf};
 use crate::compose::Song;
-use crate::voice::{align::{align, Score}, sing::{sing_cached, Cache}, VoiceCfg};
+use crate::voice::{align::{align, Score}, effects::{self, Effects}, sing::{perform, Cache}, VoiceCfg};
 use rayon::prelude::*;
 use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Clone)]
-pub struct Want { pub song: Arc<Song>, pub cfg: Vec<TrackCfg>, pub lyrics: String, pub voice: VoiceCfg }
+pub struct Want { pub song: Arc<Song>, pub cfg: Vec<TrackCfg>, pub lyrics: String, pub voice: VoiceCfg, pub effects: Effects }
 
 #[derive(Clone)]
 pub struct Done { pub song: Arc<Song>, pub mix: Arc<Buf>, pub score: Arc<Score> }
@@ -36,7 +36,9 @@ impl Engine {
 impl Drop for Engine { fn drop(&mut self) { self.s.0.lock().unwrap().quit = true; self.s.1.notify_one() } }
 
 #[derive(Default)]
-struct Have { song: Option<Arc<Song>>, stems: Vec<Option<Stem>>, keys: Vec<Option<String>>, lyrics: Option<String>, score: Arc<Score>, cache: Cache }
+struct Have { song: Option<Arc<Song>>, stems: Vec<Option<Stem>>, keys: Vec<Option<String>>, lyrics: Option<String>, score: Arc<Score>, cache: Cache,
+    /// The voice before its effects, so that turning a knob does not sing the song again.
+    dry: Option<(String, Buf)> }
 
 fn worker(s: &(Mutex<State>, Condvar), ctx: &eframe::egui::Context) {
     let mut h = Have::default();
@@ -65,13 +67,13 @@ fn worker(s: &(Mutex<State>, Condvar), ctx: &eframe::egui::Context) {
 fn render(h: &mut Have, w: &Want, say: &dyn Fn(&str, f32), newer: &dyn Fn() -> bool) -> Option<Buf> {
     if !h.song.as_ref().map_or(false, |s| Arc::ptr_eq(s, &w.song)) {
         // Free the previous song before building the next one.
-        h.stems.clear(); h.keys.clear(); h.lyrics = None; h.song = Some(w.song.clone());
+        h.stems.clear(); h.keys.clear(); h.lyrics = None; h.dry = None; h.song = Some(w.song.clone());
     }
     h.stems.resize_with(w.cfg.len(), || None); h.keys.resize(w.cfg.len(), None);
     if h.lyrics.as_ref() != Some(&w.lyrics) { h.score = Arc::new(align(&w.song, &w.lyrics)); h.lyrics = Some(w.lyrics.clone()) }
     let key = |i: usize| match i {
         FX => "fx".to_string(),
-        VOX => format!("{:?}{:?}", w.voice, h.score.lines),
+        VOX => format!("{:?}{:?}{:?}", w.effects, w.voice, h.score.lines),
         _ => { let c = &w.cfg[i]; let lead = i == 0 || c.layer.map_or(false, |l| l.part.role() == crate::compose::Role::Lead); format!("{}|{}|{}|{:?}|{:?}", c.inst, crate::audio::import::serial(&c.inst), c.bright, c.layer, if lead { &h.score.ranges[..] } else { &[] }) }
     };
     let stale: Vec<usize> = (0..w.cfg.len()).filter(|i| *i != VOX && h.keys[*i].as_ref() != Some(&key(*i))).collect();
@@ -87,9 +89,16 @@ fn render(h: &mut Have, w: &Want, say: &dyn Fn(&str, f32), newer: &dyn Fn() -> b
     }
     if sing {
         if newer() { return None }
-        if h.score.lines.is_empty() { h.stems[VOX] = None }
-        else { say("Singing", done / total); let b = sing_cached(&w.song, &h.score, &w.voice, song_len(&w.song), &mut h.cache); h.stems[VOX] = Some(vocal_stem(&b)) }
-        h.keys[VOX] = Some(key(VOX));
+        let vkey = key(VOX);
+        if h.score.lines.is_empty() { h.stems[VOX] = None; h.dry = None }
+        else {
+            say("Singing", done / total);
+            let want = format!("{:?}{:?}{:?}", w.effects.tuning(), w.voice, h.score.lines);
+            if h.dry.as_ref().map_or(true, |d| d.0 != want) { h.dry = None; h.dry = Some((want, perform(&w.song, &h.score, &w.voice, &w.effects, song_len(&w.song), &mut h.cache))) }
+            if newer() { return None }
+            h.stems[VOX] = Some(vocal_stem(&effects::apply(&w.song, &h.score, &w.effects, h.dry.as_ref().unwrap().1.clone())));
+        }
+        h.keys[VOX] = Some(vkey);
     }
     if newer() { return None }
     say("Mixing", 1.0 - 1.5 / total);
@@ -107,7 +116,7 @@ mod tests {
         let f = FUNCTIONS.iter().position(|f| f.name == "Social short").unwrap();
         let song = Arc::new(compose(&Settings { function: f, length: Some(12), seed: "worker".into(), ..Default::default() }));
         let mut e = Engine::new(Default::default()); let mut cfg = defaults(&song);
-        let mut ask = |cfg: &Vec<TrackCfg>| { e.request(Want { song: song.clone(), cfg: cfg.clone(), lyrics: String::new(), voice: Default::default() }); while e.pending() { std::thread::sleep(std::time::Duration::from_millis(10)) } assert_eq!(e.error(), None); e.take().unwrap().mix.l.clone() };
+        let mut ask = |cfg: &Vec<TrackCfg>| { e.request(Want { song: song.clone(), cfg: cfg.clone(), lyrics: String::new(), voice: Default::default(), effects: Default::default() }); while e.pending() { std::thread::sleep(std::time::Duration::from_millis(10)) } assert_eq!(e.error(), None); e.take().unwrap().mix.l.clone() };
         let plain = ask(&cfg); let mut last = plain.clone();
         for part in [Part::Harmony, Part::Ostinato, Part::Beat] {
             cfg.push(TrackCfg { inst: song.suggested[0].clone(), layer: Some(Layer { part, octave: 0, place: Place::Everywhere, roll: 0 }), ..Default::default() });

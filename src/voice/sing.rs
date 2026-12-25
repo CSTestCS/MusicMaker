@@ -4,6 +4,7 @@
 use super::align::{Score, Sung};
 use super::bank::{self, Bank, Frame, NAP, NB};
 use super::g2p::is_vowel;
+use super::effects::{line_in, Effects, Snap};
 use super::VoiceCfg;
 use crate::audio::{db, fast_floats, fx, midi_hz, Buf, SR};
 use crate::compose::Song;
@@ -163,7 +164,7 @@ fn pitch_track(nt: &[Nt], t0: f32, n: usize, c: &VoiceCfg, r: &mut Rng) -> Vec<f
 }
 
 /// Render one line. Returns the start time and mono samples.
-fn line(song: &Song, v: &[Sung], pitch: &[i32], cfg: &VoiceCfg, detune: f32, seed: u64) -> (f32, Vec<f32>) {
+fn line(song: &Song, v: &[Sung], pitch: &[i32], cfg: &VoiceCfg, detune: f32, seed: u64, snap: Option<&Snap>) -> (f32, Vec<f32>) {
     fast_floats();
     let b = bank::get(cfg.singer);
     let mut r = Rng::new(seed);
@@ -174,7 +175,10 @@ fn line(song: &Song, v: &[Sung], pitch: &[i32], cfg: &VoiceCfg, detune: f32, see
     let t1 = segs.last().unwrap().b.max(nt.last().unwrap().end) + 0.12;
     let n = ((t1 - t0) / HOP) as usize + 1;
     let env = envelope(b, &segs, t0, n, &mut r);
-    let f0 = pitch_track(&nt, t0, n, cfg, &mut r);
+    let mut f0 = pitch_track(&nt, t0, n, cfg, &mut r);
+    if let Some(s) = snap { s.apply(&mut f0, t0, HOP, detune, |t| nt[nt.partition_point(|x| x.t <= t).saturating_sub(1)].p - detune) }
+    // Tuning also irons out the tiny irregularities of a living voice.
+    let loose = loose * (1.0 - 0.8 * snap.map_or(0.0, |s| s.strength()));
     // Loudness: note velocity, a gentle phrase arch, swells on long notes.
     let (pa, pb) = (nt[0].t, nt.last().unwrap().end);
     let mut gain = vec![0.0f32; n];
@@ -271,13 +275,15 @@ fn harmony(song: &Song, v: &[Sung], kind: usize, layer: usize) -> Vec<i32> {
     }).collect()
 }
 
-/// Sing the whole score into a stereo buffer of `len` samples.
 /// Lines already sung, so that an edit only re-sings what it touches.
 pub type Cache = std::collections::HashMap<u64, std::sync::Arc<(f32, Vec<f32>)>>;
 
 pub fn sing(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize) -> Buf { sing_cached(song, sc, cfg, len, &mut Cache::new()) }
 
-pub fn sing_cached(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize, cache: &mut Cache) -> Buf {
+pub fn sing_cached(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize, cache: &mut Cache) -> Buf { perform(song, sc, cfg, &Effects::default(), len, cache) }
+
+/// Sing the whole score into a stereo buffer of `len` samples, auto-tuned if asked, without the other effects.
+pub fn perform(song: &Song, sc: &Score, cfg: &VoiceCfg, e: &Effects, len: usize, cache: &mut Cache) -> Buf {
     let mut out = Buf::new(len);
     if sc.lines.is_empty() { return out }
     bank::get(cfg.singer);
@@ -300,8 +306,10 @@ pub fn sing_cached(song: &Song, sc: &Score, cfg: &VoiceCfg, len: usize, cache: &
     // The layer settings only change which lines are sung and how loudly, not how a line sounds.
     let lone = VoiceCfg { double: 0.0, harmony: 0.0, harmony_kind: 0, octave: 0, ..cfg.clone() };
     let bufs: Vec<(u64, std::sync::Arc<(f32, Vec<f32>)>)> = jobs.par_iter().map(|j| {
-        let key = crate::rng::hash_str(&format!("{:?}{:?}{}{}{lone:?}{}{}{}", j.v, j.p, j.det, j.seed, song.onset(j.v[0].start), j.v.iter().map(|s| song.onset(s.start + s.dur)).sum::<f64>(), song.swing_8ths));
-        (key, cache.get(&key).cloned().unwrap_or_else(|| std::sync::Arc::new(line(song, j.v, &j.p, cfg, j.det, j.seed))))
+        let (a, z) = (j.v[0].start, j.v[j.v.len() - 1].start);
+        let snap = e.tuning().filter(|x| line_in(song, x.1, z)).map(|x| Snap::new(song, x.0, a, z + j.v[j.v.len() - 1].dur));
+        let key = crate::rng::hash_str(&format!("{:?}{:?}{}{}{lone:?}{}{}{}{snap:?}", j.v, j.p, j.det, j.seed, song.onset(j.v[0].start), j.v.iter().map(|s| song.onset(s.start + s.dur)).sum::<f64>(), song.swing_8ths));
+        (key, cache.get(&key).cloned().unwrap_or_else(|| std::sync::Arc::new(line(song, j.v, &j.p, cfg, j.det, j.seed, snap.as_ref()))))
     }).collect();
     *cache = bufs.iter().cloned().collect();
     for (j, (_, tb)) in jobs.iter().zip(&bufs) {

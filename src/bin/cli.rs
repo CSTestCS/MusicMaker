@@ -37,7 +37,10 @@ fn main() {
         if !score.lines.is_empty() {
             let t = std::time::Instant::now();
             let vc = voice::PRESETS[std::env::var("MM_VOICE").ok().and_then(|x| x.parse().ok()).unwrap_or(0)].1.clone();
-            let v = voice::sing::sing(&s, &score, &vc, mix::song_len(&s));
+            // MM_FX=<name of an effects preset>
+            let e = std::env::var("MM_FX").ok().map(|n| voice::effects::looks().into_iter().find(|l| l.0 == n).expect("effects preset").2).unwrap_or_default();
+            let v = voice::sing::perform(&s, &score, &vc, &e, mix::song_len(&s), &mut Default::default());
+            let t2 = std::time::Instant::now(); let v = voice::effects::apply(&s, &score, &e, v); println!("effects {:.2}s", t2.elapsed().as_secs_f32());
             println!("vocals {:.2}s for {} lines", t.elapsed().as_secs_f32(), score.lines.len());
             wav(&format!("{p}.vox.wav"), &v);
             let t: String = score.lines.iter().flatten().map(|n| format!("{} {} {}\n", s.onset(n.start), s.onset(n.start + n.dur), n.pitch)).collect();

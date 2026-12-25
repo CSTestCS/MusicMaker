@@ -1,6 +1,7 @@
 //! Lyrics to vocals: pronunciation, syllable-to-note alignment and a unit-based singing vocoder.
 pub mod align;
 pub mod bank;
+pub mod effects;
 pub mod g2p;
 pub mod sing;
 

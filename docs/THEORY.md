@@ -76,6 +76,10 @@ Some of the weightings follow published findings:
 
 Lyrics are turned into sounds with a pronunciation dictionary, and with spelling rules for unknown words. Lines are matched to phrases and syllables to notes, so that stressed syllables fall on strong beats and extra notes become melismas. The voice is built from recorded transitions between speech sounds, which are stretched to the notes and driven by a pulse that follows the melody.
 
+**Auto-tune** works on the pitch curve before the voice is rendered, so it adds no artefacts. Each moment is pulled to the nearest allowed note: the written tune, the scale of the current chord, any semitone, or only chord notes. *Speed* sets how long the pull takes. At zero, slides turn into quick steps through the scale. *Humanize* slows the pull on held notes so that vibrato survives.
+
+**The other effects** follow in studio order: vocoder, polish, filter, distortion, movement, gate, then echo and reverb side by side. The vocoder has 26 bands and plays the song's own chords or tune. Echo and gate read the tempo map, so they stay in time through tempo changes. The treated voice is brought back to the loudness it had before, so an effect changes the sound and not the balance.
+
 ## How the results are checked
 
 The tests in `tests/` compose thousands of songs and check that:
@@ -89,4 +93,5 @@ The tests in `tests/` compose thousands of songs and check that:
 - sound lands where the tempo map says, and changing a tempo leaves the notes alone
 - every line-up stays within its genre, no two of the tune, answer, chords and arpeggio share an instrument (a piano may take both tune and chords), and no part lies badly on its instrument
 - added parts fit the chords in every genre, and damaged instrument files are refused without a crash
+- auto-tune brings the sung pitch onto the notes, echoes and gates land in time, and effects leave the other sections alone
 - every genre, instrument and voice preset produces clean, correctly levelled sound, and every export format is complete

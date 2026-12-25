@@ -3,7 +3,7 @@
 use super::*;
 use crate::audio::{import, instruments};
 use crate::compose::{band, layer::{self, Layer, Part, Place}, Note, Role};
-use crate::voice::{align::guide, HARMONIES, SINGERS};
+use crate::voice::{align::guide, effects::*, HARMONIES, SINGERS};
 
 fn capital(s: &str) -> String { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect()) }
 
@@ -58,6 +58,96 @@ fn fits(song: &Song, role: Role, notes: &[Note], cfg: &[TrackCfg], skip: Option<
 fn suggest(song: &Song, layer: &Layer, cfg: &[TrackCfg], skip: Option<usize>) -> String { fits(song, layer.part.role(), &layer::notes(song, layer), cfg, skip).swap_remove(0) }
 
 const MODULE_COL: [usize; 7] = [8, 2, 6, 0, 5, 4, 3];
+
+/// A row of choices for an effect.
+fn pick<'a>(ui: &mut Ui, label: &str, now: &mut usize, of: impl Iterator<Item = (&'a str, &'a str)>) {
+    ui.horizontal_wrapped(|ui| { cell(ui, label); ui.spacing_mut().item_spacing.x = 2.0; ui.spacing_mut().button_padding.x = 8.0; for (i, (n, d)) in of.enumerate() { let r = ui.selectable_value(now, i, n); if !d.is_empty() { r.on_hover_text(d); } } });
+}
+/// A slider for frequencies, even to the ear.
+fn hertz(ui: &mut Ui, label: &str, hint: &str, v: &mut f32, lo: f32, hi: f32, reset: f32) {
+    let mut x = v.log2(); if slider(ui, label, hint, &mut x, lo.log2()..=hi.log2(), reset.log2(), |x| { let f = 2f32.powf(x); if f < 1000.0 { format!("{f:.0} Hz") } else { format!("{:.1} kHz", f / 1000.0) } }) { *v = 2f32.powf(x) }
+}
+
+/// The vocal effects. Returns true when something changed.
+fn effects_panel(ui: &mut Ui, song: &Song, e: &mut Effects) -> bool {
+    let old = e.clone(); let looks = looks();
+    ScrollArea::vertical().id_salt("effects").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.0; ui.spacing_mut().interact_size.y = 24.0;
+        let same = |a: &Effects, b: &Effects| Effects { place: Place::Everywhere, bypass: false, ..a.clone() } == *b;
+        let put = |e: &mut Effects, i: usize| *e = Effects { place: e.place, bypass: false, ..looks[i].2.clone() };
+        let now = looks.iter().position(|l| same(e, &l.2));
+        ui.horizontal_wrapped(|ui| {
+            cell(ui, "Preset");
+            ComboBox::from_id_salt("looks").width(170.0).height(460.0).selected_text(now.map_or("Custom", |i| looks[i].0)).show_ui(ui, |ui| for (i, l) in looks.iter().enumerate() { if ui.selectable_label(now == Some(i), l.0).on_hover_text(l.1).clicked() { put(e, i) } });
+            let u = usual(song.genre().name);
+            if now != Some(u) && ui.button(format!("Try {}", looks[u].0)).on_hover_text(format!("Often heard in {}. {}", song.genre().name, looks[u].1)).clicked() { put(e, u) }
+        });
+        ui.horizontal(|ui| {
+            cell(ui, "Where").on_hover_text("The parts of the song that get the effects");
+            ComboBox::from_id_salt("fxplace").width(170.0).selected_text(e.place.name()).show_ui(ui, |ui| for p in Place::ALL { ui.selectable_value(&mut e.place, p, p.name()); });
+            if e.count() > 0 { ui.checkbox(&mut e.bypass, "Bypass").on_hover_text("Hear the voice without effects, to compare"); }
+        });
+        ui.add_space(4.0);
+        let head = |ui: &mut Ui, on: &mut bool, t: &str, d: &str| { ui.add_space(3.0); ui.horizontal(|ui| { ui.checkbox(on, h(t, 13.5)); if !*on { ui.add(Label::new(dim(d).size(12.5)).truncate()); } }); *on };
+        let d = Effects::default(); let none = |n| (n, "");
+
+        let (c, d1) = (&mut e.tune, &d.tune);
+        if head(ui, &mut c.on, "Auto-tune", "Snaps the voice to the notes") {
+            pick(ui, "Snap to", &mut c.notes, SNAP_TO.into_iter());
+            slider(ui, "Speed", "How long the voice takes to reach a note. Instant is the hard, robotic sound; from about 50 ms it sounds natural", &mut c.speed, 0.0..=200.0, d1.speed, |x| if x < 1.0 { "Instant".into() } else { format!("{x:.0} ms") });
+            slider(ui, "Strength", "How far the pitch is pulled to the note", &mut c.amount, 0.0..=1.0, d1.amount, pct);
+            slider(ui, "Humanize", "Lets held notes keep their vibrato", &mut c.human, 0.0..=1.0, d1.human, pct);
+        }
+        let (c, d1) = (&mut e.vocoder, &d.vocoder);
+        if head(ui, &mut c.on, "Vocoder", "A synthesizer speaks the words") {
+            pick(ui, "Synthesizer", &mut c.kind, CARRIERS.into_iter());
+            slider(ui, "Amount", "Voice to synthesizer", &mut c.amount, 0.0..=1.0, d1.amount, pct);
+            slider(ui, "Clarity", "Real consonants on top, so the words stay clear", &mut c.clarity, 0.0..=1.0, d1.clarity, pct);
+        }
+        let (c, d1) = (&mut e.polish, &d.polish);
+        if head(ui, &mut c.on, "Studio polish", "Even level, soft S sounds, warmth and air") {
+            slider(ui, "Compression", "Evens out loud and quiet words", &mut c.compress, 0.0..=1.0, d1.compress, pct);
+            slider(ui, "De-ess", "Softens sharp S sounds", &mut c.deess, 0.0..=1.0, d1.deess, pct);
+            slider(ui, "Warmth", "More body", &mut c.warmth, 0.0..=1.0, d1.warmth, pct);
+            slider(ui, "Air", "More shine", &mut c.air, 0.0..=1.0, d1.air, pct);
+        }
+        let (c, d1) = (&mut e.filter, &d.filter);
+        if head(ui, &mut c.on, "Filter", "Telephone, radio or underwater") {
+            hertz(ui, "Low cut", "Removes everything below", &mut c.low, 20.0, 2000.0, d1.low);
+            hertz(ui, "High cut", "Removes everything above", &mut c.high, 500.0, 18000.0, d1.high);
+            slider(ui, "Resonance", "Emphasis at the edges", &mut c.peak, 0.0..=1.0, d1.peak, pct);
+        }
+        let (c, d1) = (&mut e.drive, &d.drive);
+        if head(ui, &mut c.on, "Distortion", "Warm, fuzzy or crushed") {
+            pick(ui, "Type", &mut c.kind, DRIVES.into_iter());
+            slider(ui, "Amount", "Clean to destroyed", &mut c.amount, 0.0..=1.0, d1.amount, pct);
+        }
+        let (c, d1) = (&mut e.motion, &d.motion);
+        if head(ui, &mut c.on, "Movement", "Chorus, flanger, phaser or tape wobble") {
+            pick(ui, "Type", &mut c.kind, MOTIONS.into_iter());
+            slider(ui, "Speed", "Sweeps per second", &mut c.speed, 0.05..=5.0, d1.speed, |x| format!("{x:.2} Hz"));
+            slider(ui, "Depth", "Subtle to extreme", &mut c.depth, 0.0..=1.0, d1.depth, pct);
+        }
+        let (c, d1) = (&mut e.gate, &d.gate);
+        if head(ui, &mut c.on, "Rhythm gate", "Chops the voice in time") {
+            pick(ui, "Pattern", &mut c.kind, GATES.into_iter().map(|g| none(g.0)));
+            slider(ui, "Depth", "Gentle pulse to full stops", &mut c.depth, 0.0..=1.0, d1.depth, pct);
+        }
+        let (c, d1) = (&mut e.echo, &d.echo);
+        if head(ui, &mut c.on, "Echo", "Repeats in time with the song") {
+            pick(ui, "Timing", &mut c.kind, ECHOES.into_iter().map(|g| none(g.0)));
+            slider(ui, "Amount", "Level of the echoes", &mut c.amount, 0.0..=1.0, d1.amount, pct);
+            slider(ui, "Repeats", "How long they carry on", &mut c.repeats, 0.0..=1.0, d1.repeats, pct);
+            ui.horizontal(|ui| { cell(ui, ""); ui.checkbox(&mut c.ends, "Only the last word of each line"); });
+        }
+        let (c, d1) = (&mut e.space, &d.space);
+        if head(ui, &mut c.on, "Reverb", "From a small room to a cathedral") {
+            pick(ui, "Space", &mut c.kind, SPACES.into_iter().map(|g| (g.0, if g.0 == "Reverse" { "Swells up before each word" } else { "" })));
+            slider(ui, "Amount", "Close to far away", &mut c.amount, 0.0..=1.0, d1.amount, pct);
+        }
+    });
+    *e != old
+}
 
 impl App {
     pub(super) fn frame_tab(&mut self, ui: &mut Ui, song: &Arc<Song>) {
@@ -321,13 +411,19 @@ impl App {
             for n in notes.iter().take(3) { ui.add(Label::new(RichText::new(n).size(12.5).color(WARN)).truncate()).on_hover_text(n); }
 
             let ui = &mut c[1];
+            ui.horizontal(|ui| {
+                let n = if self.effects.bypass { 0 } else { self.effects.count() };
+                ui.selectable_value(&mut self.fx_open, false, "Voice").on_hover_text("Who sings, and how");
+                ui.selectable_value(&mut self.fx_open, true, if n > 0 { format!("Effects ({n})") } else { "Effects".into() }).on_hover_text("Auto-tune, echo, reverb and more");
+            });
+            if self.fx_open { if effects_panel(ui, song, &mut self.effects) { wait = Some(300) } return }
             let old = self.voice.clone();
             ScrollArea::vertical().id_salt("voice").auto_shrink([false, false]).show(ui, |ui| {
                 let d = self.preset.map_or(VoiceCfg::default(), |p| PRESETS[p].1.clone());
                 let v = &mut self.voice;
                 ui.spacing_mut().item_spacing.y = 5.0; ui.spacing_mut().interact_size.y = 24.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(h("Voice", 15.5));
+                    cell(ui, "Preset");
                     let name = self.preset.map_or("Custom", |p| PRESETS[p].0); let edited = self.preset.is_some() && *v != d;
                     ComboBox::from_id_salt("preset").width(170.0).selected_text(if edited { format!("{name} (edited)") } else { name.into() }).show_ui(ui, |ui| for (i, p) in PRESETS.iter().enumerate() { if ui.selectable_label(self.preset == Some(i), p.0).clicked() { *v = p.1.clone(); self.preset = Some(i) } });
                     if edited && ui.button("Reset").clicked() { *v = d.clone() }
@@ -342,7 +438,7 @@ impl App {
                 slider(ui, "Power", "Gentle to belted", &mut v.power, 0.0..=1.0, d.power, pct);
                 slider(ui, "Growl", "Roughness and grit", &mut v.growl, 0.0..=1.0, d.growl, pct);
                 head(ui, "Pitch");
-                slider(ui, "Pitch correction", "Loose and human to hard-tuned", &mut v.tune, 0.0..=1.0, d.tune, pct);
+                slider(ui, "Pitch accuracy", "How closely the singer hits the notes. Auto-tune is under Effects", &mut v.tune, 0.0..=1.0, d.tune, pct);
                 slider(ui, "Glide", "How far notes slide into each other", &mut v.glide, 0.0..=1.0, d.glide, pct);
                 slider(ui, "Vibrato depth", "How wide the pitch wavers on held notes", &mut v.vib_depth, 0.0..=1.0, d.vib_depth, pct);
                 slider(ui, "Vibrato speed", "Wavers per second", &mut v.vib_rate, 3.0..=8.0, d.vib_rate, |x| format!("{x:.1} Hz"));

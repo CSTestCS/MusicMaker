@@ -249,21 +249,22 @@ fn effects(song: &Song, out: &mut Buf) {
     }
 }
 
+fn echoes(song: &Song, del: &Buf) -> Buf { echo_in_time(song, del, |bpm| 60.0 / bpm * if bpm > 105.0 { 0.75 } else { 0.5 }, 0.38) }
+
 /// Echo in time with the music. Sections in a clearly different tempo get their own delay time.
-fn echoes(song: &Song, del: &Buf) -> Buf {
-    let time = |bpm: f32| 60.0 / bpm * if bpm > 105.0 { 0.75 } else { 0.5 };
+pub fn echo_in_time(song: &Song, del: &Buf, time: impl Fn(f32) -> f32 + Sync, fb: f32) -> Buf {
     let mut groups: Vec<(f32, Vec<(usize, usize)>)> = vec![];
     for (i, s) in song.sections.iter().enumerate() {
         let a = (song.secs(s.start_bar as f64 * song.bar_beats()) * SR as f64) as usize;
         let z = song.sections.get(i + 1).map_or(del.len(), |n| (song.secs(n.start_bar as f64 * song.bar_beats()) * SR as f64) as usize).min(del.len());
         match groups.iter_mut().find(|g| (g.0 / s.bpm - 1.0).abs() < 0.03) { Some(g) => g.1.push((a, z)), None => groups.push((s.bpm, vec![(a, z)])) }
     }
-    if groups.len() < 2 { return fx::delay(del, time(groups.first().map_or(song.settings.bpm, |g| g.0)), 0.38) }
+    if groups.len() < 2 { return fx::delay(del, time(groups.first().map_or(song.settings.bpm, |g| g.0)), fb) }
     let parts: Vec<Buf> = groups.par_iter().map(|(bpm, spans)| {
         fast_floats();
         let mut b = Buf::new(del.len());
         for (a, z) in spans { if a < z { b.l[*a..*z].copy_from_slice(&del.l[*a..*z]); b.r[*a..*z].copy_from_slice(&del.r[*a..*z]) } }
-        fx::delay(&b, time(*bpm), 0.38)
+        fx::delay(&b, time(*bpm), fb)
     }).collect();
     let mut out = Buf::new(parts.iter().map(|p| p.len()).max().unwrap_or(0));
     for p in &parts { out.add(p, 0, 1.0) }
