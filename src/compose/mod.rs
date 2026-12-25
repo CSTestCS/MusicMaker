@@ -3,6 +3,7 @@
 
 pub mod accomp;
 pub mod appeal;
+pub mod band;
 pub mod form;
 pub mod groove;
 pub mod harmony;
@@ -203,8 +204,14 @@ pub struct Song {
     pub ending: Ending,
     pub total_beats: f64,
     pub tempo: TempoMap,
+    /// The line-up chosen for this song, one instrument per role.
     pub suggested: [String; 8],
+    pub styles: Styles,
 }
+
+/// The rhythm-section styles in use, which instruments are matched to.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Styles { pub drums: Option<profile::Drum>, pub bass: Option<profile::Bass>, pub comp: Option<profile::Comp> }
 
 impl Song {
     pub fn genre(&self) -> &'static Genre { &GENRES[self.settings.genre] }
@@ -286,18 +293,18 @@ fn title(r: &mut Rng, mode: Mode, energy: f32) -> String {
 /// amount of syncopation. Keeps the closest draft.
 fn danceable(song: &mut Song, track: usize, mut write: impl FnMut(&mut Song, &mut Rng), r: &mut Rng) {
     let keep = song.formulas.len();
-    let mut best: Option<(f32, Vec<Note>, Vec<Formula>)> = None;
+    let mut best: Option<(f32, Vec<Note>, Vec<Formula>, Styles)> = None;
     for _ in 0..8 {
         write(song, r);
         let v = appeal::syncopation(&song.tracks[track].iter().map(|n| (n.start * 4.0).round() as i32).collect::<Vec<_>>(), song.meter);
         let off = (0.9 - v).max(v - 3.5).max(0.0);
         let f = song.formulas.split_off(keep);
         let t = std::mem::take(&mut song.tracks[track]);
-        if best.as_ref().map_or(true, |b| off < b.0) { best = Some((off, t, f)) }
+        if best.as_ref().map_or(true, |b| off < b.0) { best = Some((off, t, f, song.styles)) }
         if off == 0.0 || matches!(song.genre().name, "Classical" | "Ambient") { break }
     }
-    let (_, t, f) = best.unwrap();
-    song.tracks[track] = t; song.formulas.extend(f);
+    let (_, t, f, s) = best.unwrap();
+    song.tracks[track] = t; song.styles = s; song.formulas.extend(f);
 }
 
 pub fn compose(st: &Settings) -> Song {
@@ -357,7 +364,7 @@ pub fn compose(st: &Settings) -> Song {
 
     let mut song = Song {
         settings: st.clone(), title: String::new(), master, dna: dna.clone(), key, mode, meter, swing, swing_8ths, sections, chords,
-        phrases: vec![], tracks: Default::default(), fx: vec![], formulas, ending, total_beats: total, tempo, suggested: Default::default(),
+        phrases: vec![], tracks: Default::default(), fx: vec![], formulas, ending, total_beats: total, tempo, suggested: Default::default(), styles: Styles::default(),
     };
     song.title = title(&mut Rng::stream(master, "title", 0), mode, f.energy);
     let mut mr = rng(M_MELODY);
@@ -376,12 +383,8 @@ pub fn compose(st: &Settings) -> Song {
         for n in t.iter_mut() { n.dur = n.dur.min(total - n.start); n.vel = n.vel.clamp(0.05, 1.0) }
         t.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     }
-    let mut ir = Rng::stream(master, "instruments", st.rolls[M_ARRANGE]);
-    for i in 0..8 { song.suggested[i] = ir.pick(g.inst[i]).to_string() }
-    for _ in 0..8 {
-        if song.suggested[1] == song.suggested[0] { song.suggested[1] = ir.pick(g.inst[1]).to_string() }
-        if song.suggested[4] == song.suggested[2] { song.suggested[4] = ir.pick(g.inst[4]).to_string() }
-    }
+    let (who, cast) = band::pick(&song, &mut Rng::stream(master, "instruments", st.rolls[M_ARRANGE]));
+    song.formulas.push(band::formula(&song, who, &cast)); song.suggested = cast;
     song.formulas.sort_by_key(|f| f.module);
     song
 }

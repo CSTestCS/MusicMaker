@@ -2,13 +2,13 @@
 
 use super::*;
 use crate::audio::{import, instruments};
-use crate::compose::{layer::{Layer, Part, Place}, Role};
+use crate::compose::{band, layer::{self, Layer, Part, Place}, Note, Role};
 use crate::voice::{align::guide, HARMONIES, SINGERS};
 
 fn capital(s: &str) -> String { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect()) }
 
 /// Instrument chooser with a search field. Returns true when the choice changed.
-fn choose(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, role: Role, inst: &mut String, find: &mut String, width: f32) -> bool {
+fn choose(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, role: Role, inst: &mut String, find: &mut String, width: f32, fits: impl FnOnce() -> Vec<String>) -> bool {
     let mut pick = inst.clone();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -19,6 +19,10 @@ fn choose(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, role: Role, i
             let f = ui.add(TextEdit::singleline(find).hint_text("Search").desired_width(f32::INFINITY));
             if ui.memory(|m| m.focused().is_none()) { f.request_focus() }
             let want = find.to_lowercase(); let mut cat = ""; let mut any = false;
+            let best: Vec<_> = if want.is_empty() { fits().iter().take(8).map(|id| instruments::get(id)).collect() } else { vec![] };
+            if !best.is_empty() { ui.label(dim("Suits this song").small()); }
+            for x in &best { any = true; if ui.push_id("fit", |ui| ui.selectable_label(*inst == x.id, x.name.to_string())).inner.clicked() { pick = x.id.to_string(); ui.close() } }
+            if !best.is_empty() { ui.separator(); }
             for x in instruments::for_role(role).iter().filter(|x| want.is_empty() || x.name.to_lowercase().contains(&want) || x.cat.to_lowercase().contains(&want)) {
                 any = true;
                 if x.cat != cat { if !cat.is_empty() { ui.add_space(6.0) } cat = x.cat; ui.label(dim(cat).small()); }
@@ -45,11 +49,13 @@ fn strip(ui: &mut Ui, c: &mut TrackCfg, bright: bool) -> Option<u64> {
     wait
 }
 
-/// A fitting instrument for a new part, avoiding what is already in use.
-fn suggest(song: &Song, role: Role, used: &[TrackCfg]) -> String {
-    let l = song.genre().inst[ROLES.iter().position(|r| *r == role).unwrap()];
-    l.iter().find(|x| !used.iter().any(|c| c.inst == **x)).or(l.first()).map_or_else(|| instruments::for_role(role)[0].id.to_string(), |x| x.to_string())
+/// Instruments for a role that suit the song and everything playing except strip `skip`, best first.
+fn fits(song: &Song, role: Role, notes: &[Note], cfg: &[TrackCfg], skip: Option<usize>) -> Vec<String> {
+    let at = |r: Role| ROLES.iter().position(|x| *x == r).unwrap();
+    let playing: Vec<(usize, &str)> = cfg.iter().enumerate().filter(|(i, c)| Some(*i) != skip && !c.mute && (c.layer.is_some() || *i < 8 && !song.tracks[*i].is_empty())).map(|(i, c)| (c.layer.map_or(i, |l| at(l.part.role())), &*c.inst)).collect();
+    band::rank(song, at(role), notes, &playing)
 }
+fn suggest(song: &Song, layer: &Layer, cfg: &[TrackCfg], skip: Option<usize>) -> String { fits(song, layer.part.role(), &layer::notes(song, layer), cfg, skip).swap_remove(0) }
 
 const MODULE_COL: [usize; 7] = [8, 2, 6, 0, 5, 4, 3];
 
@@ -162,9 +168,9 @@ impl App {
                 ui.label(""); ui.label(dim("Instrument")); ui.label(dim("Volume")); ui.label(dim("Pan")); ui.label(dim("Space")).on_hover_text("How much reverb and echo"); ui.label(dim("Brightness")); ui.label(""); ui.end_row();
                 for i in 0..STEMS {
                     let empty = match i { 0..=7 => song.tracks[i].is_empty(), FX => song.fx.is_empty(), _ => self.score.lines.is_empty() };
-                    let c = &mut self.cfg[i];
+                    let all = self.cfg.clone(); let c = &mut self.cfg[i];
                     ui.horizontal(|ui| { let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover()); ui.painter().rect_filled(r, 3.0, STEM[i].gamma_multiply(if empty { 0.35 } else { 1.0 })); ui.label(if empty { dim(stem_name(i)) } else { RichText::new(stem_name(i)) }); });
-                    if i < 8 { if choose(ui, ("inst", i), ROLES[i], &mut c.inst, &mut self.find, 210.0) { wait = Some(120) } }
+                    if i < 8 { if choose(ui, ("inst", i), ROLES[i], &mut c.inst, &mut self.find, 210.0, || fits(song, ROLES[i], &song.tracks[i], &all, Some(i))) { wait = Some(120) } }
                     else if i == FX { ui.label(dim("Risers and impacts")); } else { ui.label(dim(if empty { "Add lyrics in the Vocals tab" } else { SINGERS[self.voice.singer].0 })); }
                     ui.spacing_mut().slider_width = sl;
                     wait = strip(ui, c, i < 8).or(wait);
@@ -175,10 +181,10 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("Use the suggested instruments").on_hover_text("Restore the instruments and mix chosen for this song").clicked() { let extra = self.cfg.split_off(STEMS); self.cfg = defaults(song); self.cfg.extend(extra); wait = Some(0) }
-                if ui.button("Shuffle instruments").on_hover_text("Pick another set that suits this genre").clicked() {
+                if ui.button("Shuffle instruments").on_hover_text("Call another band that suits this song").clicked() {
                     let mut r = crate::rng::Rng::new(crate::rng::hash_str(&random_seed()));
-                    for i in 0..8 { let l = song.genre().inst[i]; if !l.is_empty() { self.cfg[i].inst = r.pick(l).to_string() } }
-                    for i in STEMS..self.cfg.len() { let role = self.cfg[i].layer.unwrap().part.role(); let l = song.genre().inst[ROLES.iter().position(|x| *x == role).unwrap()]; if !l.is_empty() { self.cfg[i].inst = r.pick(l).to_string() } }
+                    for (c, id) in self.cfg.iter_mut().zip(band::pick(song, &mut r).1) { c.inst = id }
+                    for i in STEMS..self.cfg.len() { let l = self.cfg[i].layer.unwrap(); let v = fits(song, l.part.role(), &layer::notes(song, &l), &self.cfg, Some(i)); let n = v.len().min(4); self.cfg[i].inst = v[r.below(n)].clone() }
                     wait = Some(0);
                 }
             });
@@ -203,19 +209,19 @@ impl App {
         });
         let mut gone = None;
         for i in STEMS..self.cfg.len() {
-            let c = &mut self.cfg[i];
+            let all = self.cfg.clone(); let c = &mut self.cfg[i];
             let Some(mut l) = c.layer else { continue };
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    if choose(ui, ("layer", i), l.part.role(), &mut c.inst, &mut self.find, 190.0) { *wait = Some(120) }
+                    if choose(ui, ("layer", i), l.part.role(), &mut c.inst, &mut self.find, 190.0, || fits(song, l.part.role(), &layer::notes(song, &l), &all, Some(i))) { *wait = Some(120) }
                     ui.label(dim("plays"));
                     let mut part = l.part;
                     ComboBox::from_id_salt(("part", i)).width(200.0).selected_text(part.name()).show_ui(ui, |ui| for p in Part::ALL { ui.selectable_value(&mut part, p, p.name()).on_hover_text(p.blurb()); });
                     ComboBox::from_id_salt(("place", i)).width(150.0).selected_text(l.place.name()).show_ui(ui, |ui| for p in Place::ALL { ui.selectable_value(&mut l.place, p, p.name()); });
                     if part != l.part {
                         l.part = part;
-                        if !instruments::for_role(part.role()).iter().any(|x| x.id == c.inst) { c.inst = suggest(song, part.role(), &[]) }
+                        if !instruments::for_role(part.role()).iter().any(|x| x.id == c.inst) { c.inst = suggest(song, &l, &all, Some(i)) }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Remove").clicked() { gone = Some(i) }
@@ -243,7 +249,7 @@ impl App {
     }
 
     fn add_layer(&mut self, song: &Song, part: Part, inst: Option<String>) {
-        let inst = inst.unwrap_or_else(|| suggest(song, part.role(), &self.cfg));
+        let inst = inst.unwrap_or_else(|| suggest(song, &Layer { part, octave: 0, place: Place::Everywhere, roll: 0 }, &self.cfg, None));
         let n = self.cfg.len() - STEMS;
         self.cfg.push(TrackCfg { inst, pan: [0.3, -0.3, 0.5, -0.5][n % 4], layer: Some(Layer { part, octave: 0, place: Place::Everywhere, roll: 0 }), ..Default::default() });
     }

@@ -138,7 +138,7 @@ def enc(x, sr, q):
 
 WIDE = {"upright_piano", "folk_harp", "violins", "violas", "cellos", "soft_vibes", "spiccato"}
 def pitched(name):
-    d, how, layers, stereo, rel, secs = P[name]; files = sorted(d.glob("*.wav")); log = []
+    d, how, layers, stereo, rel, secs = P[name]; files = sorted(d.glob("*.wav"))
     if name == "growly_bass":  # follow the library's own key map
         t = re.sub(r"//.*", "", (S / "karoryfer.growlybass/growlybass_clean.sfz").read_text()); cand = [{}, {}]; g = {}
         for kind, body in re.findall(r"<(group|region)>([^<]*)", t):
@@ -158,6 +158,11 @@ def pitched(name):
                 k = nominal(f.stem)
                 if k is not None and re.search(rx, f.name): c.setdefault(k, f)
             cand.append(c)
+    return assemble(name, cand, how, stereo, rel, secs, name in WIDE)
+
+def assemble(name, cand, how, stereo, rel, secs, wide, q=(.4, .3), split=76, exact=False):
+    """Zones and samples for an instrument from its recordings: one {nominal key: file} per layer, soft to loud."""
+    log = []
     # one octave offset for the whole instrument, from measured pitch
     off = []
     for k, f in cand[-1].items():
@@ -169,19 +174,19 @@ def pitched(name):
     for li, c in enumerate(cand):
         ks = sorted(c); keep = []
         for k in ks:
-            if not keep or k - keep[-1] >= (4 if name in WIDE else 3) or k == ks[-1] and k - keep[-1] >= 2: keep.append(k)
-        v = [0, 127] if len(cand) == 1 else ([0, 76] if li == 0 else [77, 127])
+            if not keep or k - keep[-1] >= (4 if wide else 3) or k == ks[-1] and k - keep[-1] >= 2: keep.append(k)
+        v = [0, 127] if len(cand) == 1 else ([0, split] if li == 0 else [split + 1, 127])
         for i, k in enumerate(keep):
             x, sr = load(c[k], stereo, secs); root = k + base
-            cents = cents_near(x.mean(1), sr, root)
+            cents = 0. if exact else cents_near(x.mean(1), sr, root)
             if abs(cents) > 85: log.append(f"   {c[k].name}: dropped, {cents:+.0f} cents"); continue
             lp = loop(x, sr, secs) if how == "s" else None
-            if lp: x, ls, le, q = lp
+            if lp: x, ls, le, match = lp
             else:
                 n = min(len(x), int(secs * sr)); x = x[:n]; ls = le = 0; f = int(min(.4 * n, .5 * sr)); x[n - f:] *= (np.linspace(1, 0, f) ** 1.5)[:, None]
             y = x.mean(1) if x.shape[1] == 1 else np.sqrt((x ** 2).mean(1)); m = y[:int(1.2 * sr)]
             lev = 20 * np.log10(np.sqrt(np.mean(np.sort(np.abs(m))[len(m) // 3:] ** 2)) + 1e-9)
-            data, pk = enc(x, sr, .3 if stereo else .4)
+            data, pk = enc(x, sr, q[1] if stereo else q[0])
             att = max(0., 14. + lev - pk) # evens out notes: every zone lands at the same body level
             lo = 0 if i == 0 else (keep[i - 1] + k) // 2 + 1; hi = 127 if i == len(keep) - 1 else (k + keep[i + 1]) // 2
             lo, hi = lo + (base if i else 0), hi + (base if i < len(keep) - 1 else 0)
@@ -190,7 +195,7 @@ def pitched(name):
                 samples.append((b, sr, ls, le))
                 zones.append(dict(k=[lo, hi], v=v, s=len(samples) - 1, root=root, tune=round(-cents, 1), scale=100, att=round(att, 2), pan=0 if len(data) == 1 else [-1, 1][ch],
                     loop=1 if lp else 0, env=[.001, .004 if how == "p" else .012, .001, .001, 0, rel], fc=13500, q=0, menv=0, md=1, lo=[0, 0]))
-            if lp and q < .4: log.append(f"   {c[k].name}: loop match {q:.2f}")
+            if lp and match < .4: log.append(f"   {c[k].name}: loop match {match:.2f}")
     m = min(z["att"] for z in zones)
     for z in zones: z["att"] = round(z["att"] - m, 2)
     return name, zones, samples, log

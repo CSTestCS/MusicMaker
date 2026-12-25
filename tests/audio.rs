@@ -38,11 +38,6 @@ fn every_instrument_sounds_in_every_role() {
 }
 
 #[test]
-fn suggested_instruments_exist() {
-    for g in GENRES { for (i, l) in g.inst.iter().enumerate() { for id in *l { assert!(instruments::for_role(ROLES[i]).iter().any(|x| x.id == *id), "{}: {id} is not offered for {}", g.name, ROLES[i].name()) } } }
-}
-
-#[test]
 fn every_voice_sings() {
     let s = short(0, "voice check", 20); let n = song_len(&s);
     let sc = align(&s, LYRICS);

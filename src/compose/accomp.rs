@@ -7,6 +7,7 @@ fn low(pc: i32) -> i32 { let p = pc.rem_euclid(12); 28 + (p - 4).rem_euclid(12) 
 pub fn bass(r: &mut Rng, c: &Ctx, song: &mut Song, kicks: &[f64]) {
     let g = c.g;
     let style = r.weighted(g.bass);
+    song.styles.bass = Some(style);
     // a hook section may switch to a busier relative of the main style
     // The hook may use a busier relative of the same line, never an unrelated one.
     let alt = if r.chance(0.35) { match style { Bass::Root => Bass::Pulse, Bass::RootFifth => Bass::Pulse, Bass::Pulse => Bass::Octave, Bass::Pedal => Bass::Root, Bass::Offbeat => Bass::Octave, o => o } } else { style };
@@ -172,6 +173,7 @@ pub fn bass(r: &mut Rng, c: &Ctx, song: &mut Song, kicks: &[f64]) {
 pub fn chords(r: &mut Rng, c: &Ctx, song: &mut Song) {
     let g = c.g;
     let style = r.weighted(g.comp);
+    song.styles.comp = Some(style);
     let alt = if r.chance(0.4) { match style { Comp::Block => Comp::Quarter, Comp::Ballad => Comp::Broken, Comp::Broken => Comp::Ballad, Comp::Alberti => Comp::Broken, Comp::Charleston => Comp::Stab, Comp::Pump => Comp::Gate, o => o } } else { style };
     let spb = c.meter.steps();
     let n2 = spb * 2;

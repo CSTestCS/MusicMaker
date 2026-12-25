@@ -204,6 +204,7 @@ pub fn drums(r: &mut Rng, c: &Ctx, song: &mut Song) -> Vec<f64> {
     let g = c.g;
     let mut style = r.weighted(g.drums);
     if style == Drum::None && song.sections.iter().any(|s| s.layers[6] > 0.0) { style = if c.f.energy > 0.0 { Drum::Orchestral } else { Drum::Sparse } }
+    song.styles.drums = Some(style);
     let sig = Sig { clap: r.chance(0.6), ride: r.chance(0.5), waltz: r.chance(0.5), aux: *r.pick(&[56, 37, 54, 75, 39]), euc: *r.pick(&[3, 5, 7, 5, 6, 9]), rot: r.below(16), kind: r.below(12) };
     // One groove for the whole song. Light sections thin it out and full ones add cymbals to it; the
     // kick and snare underneath stay the same.

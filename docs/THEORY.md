@@ -52,6 +52,15 @@ Substitution rules may follow: secondary dominants, borrowed chords, tritone sub
 
 **Arrangement.** Energy opens and closes layers in a seeded order, with risers, impacts and breakdowns at the section borders. The first hook can hold a layer back so that the last one is fuller, some parts enter halfway through a section, and the band can stop for a moment before a hook.
 
+**Line-up.** Instruments are not picked one by one. Each genre has two to six bands, 68 in all, such as a piano trio, a roots reggae band or a warehouse techno rig. The purpose of the song and the groove decide which band is likely to be called. Its players are then seated in order: chords, bass, drums, lead, pad, arpeggio, counter-melody, percussion. Every choice weighs four things:
+
+- how usual the instrument is in that chair in that band
+- whether the notes suit it: their range, whether long notes would die away, whether fast notes would blur, and whether it can play chords at all
+- whether it matches the playing style and the purpose, such as brushes for a brushed groove or no distortion in music for relaxing
+- how often real songs put it next to the players already seated
+
+The habits behind this were counted in about 9,600 transcribed songs from the Lakh MIDI Dataset with genre labels from the Million Song Dataset. Sustained parts are nearly always strings, warm synthesizers, choir or organ. Guitar and piano carry most chords, and distorted guitar takes 29 percent of them in metal. Synthesizer basses go with synthesizer leads almost twice as often as chance, while a harp and a distorted guitar share a song a third less often than chance. The bands themselves were written by hand with these counts as a guide.
+
 **Added parts.** An instrument you add gets its own part, worked out from the song: a harmony in the key under the melody, a doubled part, a drone, or a pattern that reads the same chords and accents as everything else.
 
 ## Where the structure rules come from
@@ -78,5 +87,6 @@ The tests in `tests/` compose thousands of songs and check that:
 - neighbouring sections share most of their chords, rhythms and parts, and the finished sound changes little more at a border than inside a section, while hooks still lift
 - hooks repeat early, new material stays in proportion, and the highest note falls in the last hook
 - sound lands where the tempo map says, and changing a tempo leaves the notes alone
+- every line-up stays within its genre, no two of the tune, answer, chords and arpeggio share an instrument (a piano may take both tune and chords), and no part lies badly on its instrument
 - added parts fit the chords in every genre, and damaged instrument files are refused without a crash
 - every genre, instrument and voice preset produces clean, correctly levelled sound, and every export format is complete

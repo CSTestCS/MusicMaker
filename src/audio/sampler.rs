@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
-static BANKS: [&[u8]; 2] = [include_bytes!("../../assets/sounds.bnk"), include_bytes!("../../assets/extra.bnk")];
+static BANKS: [&[u8]; 3] = [include_bytes!("../../assets/sounds.bnk"), include_bytes!("../../assets/extra.bnk"), include_bytes!("../../assets/studio.bnk")];
 
 /// Loop flags: 1 loop, 4 loop if the sample file carries loop points, 8 always play to the end.
 #[derive(Clone, Deserialize)]

@@ -158,10 +158,19 @@ pub fn render_stem(song: &Song, i: usize, cfg: &TrackCfg, sung: &[(f64, f64)]) -
         let seed = song.master ^ (id as u64) << 40;
         if let Some(p) = synth::patch(&inst.id) {
             mix_notes(&mut out, &ps, |k, p2| synth::render(&p, &p2.n, p2.secs, bright, seed + k as u64));
+        } else if let "amp_crunch" | "amp_heavy" = &*inst.id {
+            // The same part is played twice, once for each side, through one amplifier per take.
+            sampler::preload("flat_gtr", &notes);
+            let heavy = inst.id == "amp_heavy";
+            let take = |k: usize| { let mut t = Buf::new(out.len());
+                mix_notes(&mut t, &place(song, &notes, i, id + 40 * k), |_, p2| sampler::render("flat_gtr", &p2.n, p2.secs, false, bright.min(1.0)));
+                fx::amp(&mut t.l, if heavy { 14.0 } else { 4.0 }, 5700.0 + 400.0 * k as f32); t.l };
+            let (a, b) = rayon::join(|| { fast_floats(); take(0) }, || { fast_floats(); take(1) });
+            for n in 0..out.len() { out.l[n] = a[n] + 0.25 * b[n]; out.r[n] = b[n] + 0.25 * a[n] }
         } else {
             let preset = match &*inst.id { "contrabass" => "strings", "pizz_bass" => "pizz", o => o };
             sampler::preload(preset, &notes);
-            let pluck = matches!(inst.cat, "Mallets & bells") || matches!(preset, "pizz" | "harp" | "folk_harp" | "psaltery" | "dan_tranh");
+            let pluck = matches!(inst.cat, "Mallets & bells") || matches!(preset, "pizz" | "harp" | "folk_harp" | "hang" | "psaltery" | "dan_tranh");
             mix_notes(&mut out, &ps, |_, p2| sampler::render(preset, &p2.n, if pluck { p2.secs.max(1.2) } else { p2.secs }, false, bright.min(1.0)));
         }
     }
@@ -177,7 +186,7 @@ pub fn render_stem(song: &Song, i: usize, cfg: &TrackCfg, sung: &[(f64, f64)]) -
         Role::Arp => fx::highpass(&mut out, 200.0),
     }
     let inst = cfg.inst.as_str();
-    if matches!(inst, "epiano" | "fm_ep" | "fm_piano" | "cleangtr" | "string_machine" | "jazzgtr") && role != Role::Bass { fx::chorus(&mut out, 0.6, 0.4) }
+    if matches!(inst, "epiano" | "fm_ep" | "fm_piano" | "pianet" | "neck_gtr" | "bridge_gtr" | "cleangtr" | "string_machine" | "jazzgtr") && role != Role::Bass { fx::chorus(&mut out, 0.6, 0.4) }
     if !matches!(role, Role::Bass | Role::Lead) && synth::patch(inst).is_none() && cfg.bright > 0.52 { fx::high_shelf(&mut out, 3500.0, (cfg.bright - 0.5) * 14.0) }
     if matches!(role, Role::Chords | Role::Pad | Role::Arp) && g.sidechain > 0.0 { sweep(song, &mut out) }
     if g.sidechain > 0.0 && !matches!(role, Role::Drums | Role::Perc | Role::Lead) { duck(song, &mut out, g.sidechain * match role { Role::Bass => 0.9, Role::Pad => 1.0, _ => 0.7 }) }

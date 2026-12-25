@@ -1,7 +1,8 @@
 MusicMaker includes the following third-party work.
 
 ============================================================================
-Statistics of real songs (melodic steps, rhythms, chord changes, chord loops)
+Statistics of real songs (melodic steps, rhythms, chord changes, chord loops,
+instrumentation)
 ============================================================================
 
 Counted from:
@@ -16,6 +17,21 @@ McGill Billboard Project annotations 2.0 by John Ashley Burgoyne, Jonathan Wild
 and Ichiro Fujinaga, "An Expert Ground Truth Set for Audio Chord Recognition
 and Music Analysis", ISMIR 2011
 Licence: Creative Commons CC0 1.0
+
+Lakh MIDI Dataset v0.1 by Colin Raffel, "Learning-Based Methods for Comparing
+Sequences, with Applications to Audio-to-MIDI Alignment and Matching", 2016
+https://colinraffel.com/projects/lmd/
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)
+read through MidiCaps by Jan Melechovsky, Abhinaba Roy and Dorien Herremans
+https://arxiv.org/abs/2406.02255
+Changes: reduced to counts of which instruments play which part, and together;
+no MIDI files are included.
+
+Genre labels for those songs: Million Song Dataset (Thierry Bertin-Mahieux,
+Daniel P.W. Ellis, Brian Whitman and Paul Lamere, ISMIR 2011), MSD Allmusic
+Genre and Style Datasets (Alexander Schindler, Rudolf Mayer and Andreas Rauber,
+TU Wien, ISMIR 2012) and tagtraum genre annotations (Hendrik Schreiber, ISMIR
+2015). Used for counting only; no labels are included.
 
 ============================================================================
 MuseScore_General and FluidR3 sound samples (trimmed and repacked)
@@ -106,6 +122,54 @@ Growlybass, Karoryfer Samples
     https://github.com/sfzinstruments/karoryfer.growlybass
 Ganjo, recorded, edited and mapped by itsclipping
     https://github.com/sfzinstruments/ganjo
+
+============================================================================
+FreePats and Karoryfer instruments (trimmed, tuned, looped and repacked)
+============================================================================
+
+These recordings and synthesizer sounds are dedicated to the public domain under
+CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/). No credit
+is required; it is given here with thanks.
+
+FreePats project: old piano, percussive and rotary organs, button accordion,
+    Spanish guitar, ukulele, FSBS electric guitars, hang, synthesizer basses,
+    brass, strings, pads and choir, and synthesizer percussion
+    https://freepats.zenvoid.org/
+Karoryfer Samples: Emilyguitar, Weresax, Bear Sax, Meatbass, Pastabass and
+    Gogodze Phu Vol II
+    https://github.com/sfzinstruments
+
+============================================================================
+Greg Sullivan's E-Pianos (Wurlitzer EP200, Hohner Pianet T, Yamaha CP80)
+============================================================================
+
+Copyright Greg Sullivan, http://www.sullivang.net/
+Mapped to SFZ by kinwie: https://github.com/sfzinstruments/GregSullivan.E-Pianos
+Licence: Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+Changes: fewer notes and velocity layers, trimmed, tuned, looped and compressed.
+
+============================================================================
+MTG Solo Saxophones (tenor and soprano)
+============================================================================
+
+Recorded by the Music Technology Group, Universitat Pompeu Fabra
+https://freesound.org/people/MTG/
+Mapped to SFZ by kinwie: https://github.com/sfzinstruments/MTG.SoloSax
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+Changes: fewer notes and velocity layers, trimmed, tuned, looped and compressed.
+
+============================================================================
+Naked Drums
+============================================================================
+
+Wilkinson Audio, mapped to SFZ by kinwie
+https://github.com/sfzinstruments/WilkinsonAudio.NakedDrums
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+Changes: microphones mixed to stereo, fewer hits and velocity layers, trimmed and
+compressed. The dry seventies kit borrows its cymbals.
 
 ============================================================================
 CMU ARCTIC speech recordings: speakers slt, clb, bdl and rms (converted to spectral units; modified)

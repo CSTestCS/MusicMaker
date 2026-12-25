@@ -148,3 +148,29 @@ pub fn loudness(b: &Buf) -> f32 {
     let h: Vec<f64> = g.into_iter().filter(|p| l(*p) > rel).collect();
     l(h.iter().sum::<f64>() / h.len().max(1) as f64) as f32
 }
+
+/// A guitar amplifier and speaker cabinet for a dry electric guitar, one channel. All strings go through one valve stage together,
+/// as in a real amplifier, so fifths and octaves lock into a single sound.
+pub fn amp(x: &mut [f32], gain: f32, dark_hz: f32) {
+    // Even out the input so that the amount of drive does not depend on the part.
+    let mut lv: Vec<f32> = x.chunks(2048).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).filter(|x| *x > 1e-4).collect();
+    if lv.is_empty() { return }
+    lv.sort_by(f32::total_cmp); let k = 0.25 / lv[lv.len() * 3 / 4];
+    let f = |hz: f32, q: f32| Svf::new(hz, q);
+    let soft = |x: f32| { let x = x.clamp(-3.0, 3.0); x * (27.0 + x * x) / (27.0 + 9.0 * x * x) };
+    let (hot, bias) = (1.0 + gain * 0.15, soft(0.12));
+    let sat = |x: f32| soft((soft(x * gain + 0.12) - bias) * hot);
+    let (mut tight, mut mid, mut dc, mut air) = (f(90.0, 0.707), f(750.0, 0.7), f(75.0, 0.707), f(9000.0, 0.707));
+    // Speaker: a thump near 110 Hz, less mud, a bite around 3 kHz, no real treble.
+    let (mut thump, mut mud, mut bite, mut cab1, mut cab2) = (f(110.0, 1.0), f(420.0, 0.8), f(3000.0, 0.9), f(dark_hz, 0.707), f(dark_hz * 1.15, 0.707));
+    let (g_mid, g_thump, g_mud, g_bite) = (db(5.0) - 1.0, db(2.5) - 1.0, db(-4.0) - 1.0, db(8.0) - 1.0);
+    let mut prev = 0.0;
+    for v in x {
+        let a = tight.hp(*v * k); let a = a + g_mid * mid.bp(a);
+        // Two points per sample keep the worst of the aliasing out.
+        let y = 0.5 * (sat(0.5 * (a + prev)) + sat(a)); prev = a;
+        let y = dc.hp(air.lp(y));
+        let y = y + g_thump * thump.bp(y); let y = y + g_mud * mud.bp(y); let y = y + g_bite * bite.bp(y);
+        *v = cab2.lp(cab1.lp(y));
+    }
+}
