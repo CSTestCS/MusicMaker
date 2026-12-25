@@ -125,7 +125,8 @@ fn drum_track(song: &Song, id: &str, ps: &[Placed], out: &mut Buf) {
 }
 
 /// Dry level targets in LUFS so that any instrument choice stays balanced.
-fn target(i: usize) -> f32 { [-19.0, -23.5, -22.5, -26.0, -25.0, -20.5, -17.5, -28.0, -26.0, -17.0][i] }
+/// The lead sits clearly in front: its prominence is the best single predictor of a catchy song (Van Balen and others, 2015).
+fn target(i: usize) -> f32 { [-18.0, -23.5, -22.5, -26.0, -25.0, -20.5, -17.5, -28.0, -26.0, -17.0][i] }
 
 pub fn render_stem(song: &Song, i: usize, cfg: &TrackCfg, sung: &[(f64, f64)]) -> Stem {
     fast_floats();

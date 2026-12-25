@@ -2,9 +2,11 @@
 //! stream derived from the seed: form, harmony, groove, melody, bass, accompaniment, arrangement.
 
 pub mod accomp;
+pub mod appeal;
 pub mod form;
 pub mod groove;
 pub mod harmony;
+pub mod hits;
 pub mod melody;
 pub mod layer;
 pub mod profile;
@@ -280,6 +282,24 @@ fn title(r: &mut Rng, mode: Mode, energy: f32) -> String {
     }
 }
 
+/// Write a rhythm part, and write it again while it is too square or too busy: listeners want a medium
+/// amount of syncopation. Keeps the closest draft.
+fn danceable(song: &mut Song, track: usize, mut write: impl FnMut(&mut Song, &mut Rng), r: &mut Rng) {
+    let keep = song.formulas.len();
+    let mut best: Option<(f32, Vec<Note>, Vec<Formula>)> = None;
+    for _ in 0..8 {
+        write(song, r);
+        let v = appeal::syncopation(&song.tracks[track].iter().map(|n| (n.start * 4.0).round() as i32).collect::<Vec<_>>(), song.meter);
+        let off = (0.9 - v).max(v - 3.5).max(0.0);
+        let f = song.formulas.split_off(keep);
+        let t = std::mem::take(&mut song.tracks[track]);
+        if best.as_ref().map_or(true, |b| off < b.0) { best = Some((off, t, f)) }
+        if off == 0.0 || matches!(song.genre().name, "Classical" | "Ambient") { break }
+    }
+    let (_, t, f) = best.unwrap();
+    song.tracks[track] = t; song.formulas.extend(f);
+}
+
 pub fn compose(st: &Settings) -> Song {
     let g = &GENRES[st.genre.min(GENRES.len() - 1)];
     let f = &FUNCTIONS[st.function.min(FUNCTIONS.len() - 1)];
@@ -343,9 +363,9 @@ pub fn compose(st: &Settings) -> Song {
     let mut mr = rng(M_MELODY);
     melody::build(&mut mr, &ctx, &mut song);
     let kick = groove::drums(&mut gr, &ctx, &mut song);
-    accomp::bass(&mut rng(M_BASS), &ctx, &mut song, &kick);
+    danceable(&mut song, 5, |s, r| accomp::bass(r, &ctx, s, &kick), &mut rng(M_BASS));
     let mut ar = rng(M_ACCOMP);
-    accomp::chords(&mut ar, &ctx, &mut song);
+    danceable(&mut song, 2, |s, r| accomp::chords(r, &ctx, s), &mut ar);
     accomp::pad(&mut ar, &ctx, &mut song);
     accomp::arp(&mut ar, &ctx, &mut song);
     melody::counter(&mut mr, &ctx, &mut song);

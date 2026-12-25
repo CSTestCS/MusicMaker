@@ -1,6 +1,23 @@
 MusicMaker includes the following third-party work.
 
 ============================================================================
+Statistics of real songs (melodic steps, rhythms, chord changes, chord loops)
+============================================================================
+
+Counted from:
+
+RS 200 rock corpus v2.1 by Trevor de Clercq and David Temperley
+http://rockcorpus.midside.com
+Licence: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+Changes: reduced to counts of patterns; no transcriptions are included.
+
+McGill Billboard Project annotations 2.0 by John Ashley Burgoyne, Jonathan Wild
+and Ichiro Fujinaga, "An Expert Ground Truth Set for Audio Chord Recognition
+and Music Analysis", ISMIR 2011
+Licence: Creative Commons CC0 1.0
+
+============================================================================
 MuseScore_General and FluidR3 sound samples (trimmed and repacked)
 ============================================================================
 

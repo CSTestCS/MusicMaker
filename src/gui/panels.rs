@@ -58,6 +58,7 @@ impl App {
         let mut roll = None;
         ScrollArea::vertical().id_salt("frame").auto_shrink([false, false]).show(ui, |ui| {
             self.tempo_card(ui, song);
+            self.appeal_card(ui, song);
             ui.add_space(2.0);
             ui.label(dim("The formulas this seed selected, module by module. Re-roll one to replace that part and leave the others as they are."));
             let order: [&[usize]; 2] = [&[M_FORM, M_MELODY, M_BASS, M_ARRANGE], &[M_HARMONY, M_GROOVE, M_ACCOMP]];
@@ -84,6 +85,36 @@ impl App {
             });
         });
         if let Some(m) = roll { self.reroll(m) }
+    }
+
+    /// Which rules of appealing music the song keeps, and what was measured.
+    fn appeal_card(&mut self, ui: &mut Ui, song: &Arc<Song>) {
+        if !self.appeal.as_ref().map_or(false, |a| Arc::ptr_eq(&a.0, song)) { self.appeal = Some((song.clone(), crate::compose::appeal::check(song))) }
+        let v = &self.appeal.as_ref().unwrap().1;
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(h("Appeal check", 15.5));
+                ui.label(format!("{} of {} rules kept", v.iter().filter(|c| c.pass).count(), v.len()));
+                ui.label(dim("from research on what listeners enjoy. Hover over a rule for its reason.").size(13.0));
+            });
+            let per = ((ui.available_width() / 330.0) as usize).max(1);
+            let w = ui.available_width() / per as f32;
+            ui.spacing_mut().item_spacing = vec2(0.0, 5.0);
+            // Read down the columns: the tune first, then hook, chords and groove.
+            let rows = v.len().div_ceil(per);
+            for r in 0..rows { ui.horizontal(|ui| for c in v.iter().skip(r).step_by(rows) {
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+                let (o, p) = (rect.left_top() + vec2(2.0, 5.0), ui.painter());
+                if c.pass { p.line(vec![o + vec2(0.0, 5.0), o + vec2(3.5, 9.0), o + vec2(10.5, 0.5)], Stroke::new(2.0, STEM[2])); }
+                else { p.line_segment([o + vec2(1.0, 5.0), o + vec2(10.0, 5.0)], Stroke::new(2.0, WARN)); }
+                let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect.with_min_x(rect.left() + 20.0).with_max_x(rect.right() - 10.0)).layout(Layout::top_down(Align::LEFT)));
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(Label::new(RichText::new(c.name).size(13.5)).truncate().selectable(false));
+                ui.add(Label::new(dim(&c.found).size(12.0)).truncate().selectable(false));
+                resp.on_hover_text(format!("{}.\n{}: {}", c.why, if c.pass { "Kept" } else { "Missed" }, c.found));
+            }); }
+        });
     }
 
     /// Tempo of every section, either from the seed or set by hand.

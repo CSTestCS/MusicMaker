@@ -35,7 +35,7 @@ fn song(g: usize, f: usize, seed: &str, len: Option<u32>) -> Song { compose(&Set
 #[test]
 fn sections_share_their_material() {
     let all: Vec<(String, Vec<[f64; N]>, f64)> = SETS.par_iter().map(|(gn, fname)| { let (g, f) = idx(gn, fname);
-        let v: Vec<Song> = (0..60).map(|k| song(g, f, &format!("blend {k}"), None)).collect();
+        let v: Vec<Song> = (0..60).into_par_iter().map(|k| song(g, f, &format!("blend {k}"), None)).collect();
         (gn.to_string(), v.iter().flat_map(borders).collect(), mean(v.iter().map(|s| s.duration_secs() / s.sections.len() as f64))) }).collect();
     print!("{:30}", ""); for a in &all { print!("{:>11}", &a.0[..a.0.len().min(10)]) } println!();
     for m in 0..N { print!("{:30}", NAMES[m]); for a in &all { print!("{:>11.2}", mean(a.1.iter().map(|b| b[m]))) } println!() }

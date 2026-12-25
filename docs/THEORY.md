@@ -1,6 +1,6 @@
 # How MusicMaker composes
 
-No finished phrases, loops or chord sheets are stored in the app. Every song is worked out from rules, and the seed decides which rules apply and how.
+Every song is worked out from rules, and the seed decides which rules apply and how. No melodies or recordings of existing songs are stored in the app. It does hold statistics of real songs: how often notes, rhythms, chord changes and common four-chord loops follow one another. [APPEAL.md](APPEAL.md) explains the rules that every song is checked against, and the research behind them.
 
 ## From seed to song
 
@@ -9,6 +9,8 @@ No finished phrases, loops or chord sheets are stored in the app. Every song is 
 3. Each of the seven modules gets its own random stream, derived from the hash, its name and a re-roll counter. That is why one module can be re-rolled while the others stay as they are.
 
 Genres and functions only contain weightings (for example "triplet swing 80%, clave 10%"). They steer the modules and never contain music.
+
+Form, harmony, melody, bass and accompaniment write several drafts and keep one that measures well. The seed chooses among good songs, not among all possible ones.
 
 ## One song, not several
 
@@ -30,6 +32,7 @@ Contrast comes from energy, register, layers and the tune.
 
 **Harmony.** Progressions come from one of several generators:
 - functional grammar (tonic, predominant, dominant), with open and closed phrase endings
+- four-chord loops that many chart songs share
 - loops grown from weighted root motion
 - twelve-bar blues
 - ii–V chains through a seeded route of keys
@@ -43,7 +46,7 @@ Substitution rules may follow: secondary dominants, borrowed chords, tritone sub
 
 **Groove.** One accent signature is computed for the whole song from the metrical grid, a Euclidean or clave timeline and the seed's syncopation. Drums, bass, chords and melody all read it, so they lock together. Swing, fills and percussion patterns build on it, and now and then a bridge switches to a half-time feel.
 
-**Melody.** Short motifs are built from a rhythm vocabulary and a contour. They are developed by sequence, inversion, retrograde, fragmentation, stretching, compression and new endings, and arranged as sentences, periods or call and response. Strong beats land on chord tones, leaps are answered by steps in the other direction, and phrases leave room to breathe. Bridges and other contrasting sections grow out of an earlier motif, so the song stays one piece. Hooks lean towards the shape found in tunes that get stuck in people's heads: a first phrase that rises, a second that falls, and one distinctive leap. The highest note is saved for the last hook. Several candidates are written and a critic keeps the best. Counter-melodies answer in the gaps, move against the lead, or imitate it as a canon.
+**Melody.** Each note is drawn from the likelihood of real melodic steps, given the step before it, the chord and a contour. Rhythms come from a small vocabulary chosen for the song, which verse and hook partly share. Ideas are arranged in four-phrase plans such as *a b a b* or *a a b a*, with open and closed endings, and may be repeated a step higher or lower. Later tunes often borrow the first tune's rhythm or outline. Verses change a little with each pass, as a singer would for other words, and the hook returns as it was. A repeated idea keeps its notes over new chords unless a long note would clash. Hooks lean towards a first phrase that rises and a second that falls, and sit above the verse. The highest note is saved for the last hook. Counter-melodies answer in the gaps, move against the lead, or imitate it as a canon.
 
 **Bass and accompaniment.** Bass styles include walking, tumbao, 808, off-beat, octave, dub and riff. Chord figures include Alberti, montuno, skank, Charleston, strum and gate. The hook can use a busier relative of the verse's style.
 
@@ -68,7 +71,8 @@ Lyrics are turned into sounds with a pronunciation dictionary, and with spelling
 
 The tests in `tests/` compose thousands of songs and check that:
 - every genre and function combination is valid
-- strong beats carry chord tones and large leaps are balanced
+- every song keeps at least 80% of the appeal rules, and scrambled songs do not
+- most strong beats carry chord tones and large leaps are balanced
 - the same seed gives the same song, and re-rolling a module leaves the others alone
 - in batches of 100 songs with one genre and function, no two songs share a hook or are near copies in form, harmony, rhythm and melody
 - neighbouring sections share most of their chords, rhythms and parts, and the finished sound changes little more at a border than inside a section, while hooks still lift

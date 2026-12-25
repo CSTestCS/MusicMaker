@@ -19,21 +19,22 @@ fn tempo_maps_convert_both_ways() {
 
 #[test]
 fn songs_change_tempo_between_sections() {
-    let mut seen = [0; 5];
-    for g in 0..GENRES.len() { for f in 0..FUNCTIONS.len() { for k in 0..3 {
+    let seen: [std::sync::atomic::AtomicUsize; 5] = Default::default();
+    (0..GENRES.len() * FUNCTIONS.len() * 3).into_par_iter().for_each(|i| { let (g, f, k) = (i % GENRES.len(), i / GENRES.len() % FUNCTIONS.len(), i / GENRES.len() / FUNCTIONS.len()); { {
         for (pi, plan) in TempoPlan::ALL.into_iter().enumerate() {
             let s = compose(&Settings { tempo: plan, ..st(g, f, &format!("t{k}")) });
             let (lo, hi) = s.tempo.range();
             assert!(lo >= 29.9 && hi <= 260.1, "{lo}..{hi}");
             assert!((s.beat(s.duration_secs()) - s.total_beats).abs() < 1e-3);
-            if s.tempo.changes() { seen[pi] += 1 }
+            if s.tempo.changes() { seen[pi].fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
             if plan == TempoPlan::Steady { assert!(!s.tempo.changes()) }
         }
-    } } }
+    } } });
+    let seen = seen.map(|x| x.into_inner());
     println!("songs with tempo changes out of {}: {:?} for {:?}", GENRES.len() * FUNCTIONS.len() * 3, seen, TempoPlan::ALL.map(|p| p.name()));
     assert!(seen[2] > 800 && seen[3] > 800 && seen[4] > 800);
     // Left to the seed, club tracks mostly hold still while film music moves.
-    let share = |g: &str, f: &str| { let (g, f) = (GENRES.iter().position(|x| x.name == g).unwrap(), FUNCTIONS.iter().position(|x| x.name.starts_with(f)).unwrap()); (0..100).filter(|k| compose(&st(g, f, &format!("a{k}"))).tempo.changes()).count() };
+    let share = |g: &str, f: &str| { let (g, f) = (GENRES.iter().position(|x| x.name == g).unwrap(), FUNCTIONS.iter().position(|x| x.name.starts_with(f)).unwrap()); (0..100).into_par_iter().filter(|k| compose(&st(g, f, &format!("a{k}"))).tempo.changes()).count() };
     let (club, film, pop) = (share("Techno", "Dance"), share("Cinematic", "Movie"), share("Pop", "Performance"));
     println!("seeded tempo changes: techno {club}%, pop {pop}%, film {film}%");
     assert!(club < 25 && film > 70 && (30..90).contains(&pop));
@@ -90,7 +91,7 @@ fn singing_works_through_tempo_changes() {
 
 #[test]
 fn every_layer_fits_every_genre() {
-    for g in 0..GENRES.len() { for k in 0..3 {
+    (0..GENRES.len() * 3).into_par_iter().for_each(|i| { let (g, k) = (i / 3, i % 3); {
         let s = compose(&st(g, k * 2, &format!("l{k}")));
         for part in Part::ALL { for place in Place::ALL { for octave in [-1, 0, 1] {
             let v = notes(&s, &Layer { part, octave, place, roll: k as u32 });
@@ -107,7 +108,7 @@ fn every_layer_fits_every_genre() {
         }
         let a = notes(&s, &Layer { part: Part::Ostinato, octave: 0, place: Place::Everywhere, roll: 0 }); let b = notes(&s, &Layer { part: Part::Ostinato, octave: 0, place: Place::Everywhere, roll: 1 });
         assert_ne!(a, b, "a new pattern should differ");
-    } }
+    } });
 }
 
 #[test]

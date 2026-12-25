@@ -3,6 +3,8 @@
 
 use super::*;
 use std::collections::BTreeMap;
+use super::appeal::{chord_surprise, code};
+use super::hits::{CHARTED, LOOPS};
 use Func::*;
 use Qual::*;
 
@@ -264,6 +266,65 @@ impl H<'_> {
         Prog4 { slots: sl, how: format!("ii–V chain visiting {}", if route.is_empty() { "the tonic".into() } else { route.join(", ") }) }
     }
 
+    /// A loop that many chart songs share, in this song's scale.
+    fn charted(&self, r: &mut Rng) -> Option<Prog4> {
+        let m = self.c.mode; let sc = m.scale(); let minor = m.is_minor();
+        let mut opts: Vec<([u8; 4], f32, u16)> = vec![];
+        for (l, n) in LOOPS {
+            // Charts write the relative minor from the major tonic: vi IV I V is i bVI bIII bVII.
+            for turn in 0..if minor { 2 } else { 1 } {
+                let q = l.map(|x| if turn == 1 { (x % 12 + 3) % 12 + x / 12 * 12 } else { x });
+                let odd = q.iter().filter(|x| { let d = sc.iter().position(|s| *s == (**x % 12) as i32); d.map_or(true, |d| { let t = diatonic(m, d, 0).qual; t.is_minor() != (**x > 11) || t == Dim }) }).count();
+                let home = q.iter().any(|x| *x == if minor { 12 } else { 0 });
+                if !home || odd > (self.c.dna.adventure > 0.55) as usize { continue }
+                let uniq = q.iter().collect::<std::collections::BTreeSet<_>>().len();
+                let w = (*n as f32).powf(0.35) * [0.0, 0.3, 1.0, 1.5][uniq - 1] * if odd > 0 { 0.5 } else { 1.0 };
+                opts.push((q, w, *n));
+            }
+        }
+        if opts.is_empty() { return None }
+        let (q, _, n) = opts[r.weighted_idx(&opts.iter().map(|x| x.1).collect::<Vec<_>>())];
+        let mut slots: Vec<Slot> = vec![];
+        for (i, x) in q.iter().enumerate() {
+            if i > 0 && q[i - 1] == *x { slots.last_mut().unwrap().bars += 1.0; continue }
+            let (root, mi) = ((*x % 12) as i32, *x > 11);
+            let ch = match sc.iter().position(|s| *s == root).filter(|d| diatonic(m, *d, 0).qual.is_minor() == mi && diatonic(m, *d, 0).qual != Dim) {
+                Some(4) if !mi => self.dominant(r),
+                Some(d) => self.dress(r, d),
+                None => { let nm = ["I", "bII", "II", "bIII", "III", "IV", "#IV", "V", "bVI", "VI", "bVII", "VII"][root as usize]; Chord::new(root, if mi { Min } else { Maj }, if root == 7 { Dominant } else if root == 0 { Tonic } else { Predominant }, if mi { nm.to_lowercase() } else { nm.into() }) }
+            };
+            slots.push(Slot { bars: 1.0, chord: ch });
+        }
+        Some(Prog4 { slots, how: format!("a loop shared by {n} of {CHARTED} chart songs") })
+    }
+
+    /// How far a progression is from what listeners enjoy: familiar on the whole, a clear home, at
+    /// most one surprise. 0 is ideal.
+    fn judge(&self, p: &Prog4) -> f32 {
+        let q: Vec<u8> = p.slots.iter().map(|s| code(&s.chord)).collect();
+        let n = q.len();
+        let b: Vec<f32> = (0..n).map(|i| (q[i], q[(i + 1) % n])).filter(|(a, b)| a != b).map(|(a, b)| chord_surprise(a, b)).collect();
+        if b.is_empty() { return 1.5 }
+        let mean = b.iter().sum::<f32>() / b.len() as f32;
+        // Idioms with their own chord language are held to the chart songs more loosely.
+        let own = matches!(self.c.g.name, "Jazz" | "Classical" | "Cinematic" | "Ambient" | "Blues");
+        let want = 2.0 + 1.3 * self.c.dna.adventure;
+        let home = p.slots.iter().filter(|s| s.chord.root == 0).map(|s| s.bars).sum::<f64>() / p.bars();
+        let mut c = if own { 0.45 } else { 1.0 } * (mean - want).abs() + 2.5 * (mean - 3.7).max(0.0);
+        c += b.iter().filter(|x| **x > 5.0).skip(1).count() as f32 * 0.8 + b.iter().filter(|x| **x > 7.0).count() as f32 * if own { 0.7 } else { 1.0 };
+        c += 4.0 * (0.25 - home as f32).max(0.0) + if home == 0.0 { 1.5 } else { 0.0 };
+        if p.slots[0].chord.root != 0 { c += 0.3 }
+        c
+    }
+
+    /// Draft many progressions and keep one of the best.
+    fn best(&self, r: &mut Rng, n: usize, mut draft: impl FnMut(&mut Rng) -> Prog4) -> Prog4 {
+        let mut v: Vec<(f32, Prog4)> = (0..n).map(|_| { let p = draft(r); (self.judge(&p), p) }).collect();
+        let s: Vec<f32> = v.iter().map(|x| -x.0).collect();
+        let k = r.softmax(&s, 0.22);
+        v.swap_remove(k).1
+    }
+
     fn paced(&self, r: &mut Rng, src: Prog, hook: bool, avoid: Option<usize>) -> Prog4 {
         match src {
             Prog::Blues => return self.blues(r),
@@ -275,8 +336,11 @@ impl H<'_> {
         if self.c.bpm < 80.0 { pw[0] *= 1.6; pw[3] *= 0.5 }
         if self.c.f.form == FormKind::Drift { pw[0] = 0.0; pw[2] *= 2.0; pw[3] += 0.3 }
         if hook { pw[3] *= 0.3 }
-        let pace = [0.5, 1.0, 2.0, 4.0][r.weighted_idx(&pw)];
-        let mut p = match src {
+        let pace: f64 = [0.5, 1.0, 2.0, 4.0][r.weighted_idx(&pw)];
+        let chart = match self.c.g.name { "Jazz" | "Blues" | "Classical" => 0.0, "Cinematic" | "Ambient" | "Latin" => 0.35, "Techno" | "House" | "Trance" => 0.3, "Metal" | "Drum & Bass" => 0.4, _ => 0.55 };
+        let mut p = match if matches!(src, Prog::Pedal | Prog::Vamp) || !r.chance(chart) { None } else { self.charted(r) } {
+            Some(p) => p,
+            None => match src {
             Prog::Functional => { let n = if pace <= 1.0 && r.chance(0.55) { 8 } else { 4 }; self.functional(r, n) }
             Prog::Vamp => self.vamp(r),
             Prog::Pedal => self.pedal(r, if pace >= 4.0 { 2 } else { 4 }),
@@ -284,9 +348,11 @@ impl H<'_> {
             Prog::Riemann => { let n = *r.pick(&[4, 4, 6, 8]); self.riemann(r, n) }
             Prog::OctaveRule => self.octave_rule(r),
             _ => { let n = *r.pick(&[4, 4, 4, 4, 3, 8, 6, 5]); self.root_loop(r, n, avoid) }
-        };
+        } };
         let n = p.slots.len();
-        for s in &mut p.slots { s.bars = pace }
+        // Chords that already last two bars are not stretched further.
+        let pace = if p.slots.iter().any(|s| s.bars > 1.5) { pace.min(1.0) } else { pace };
+        for s in &mut p.slots { s.bars *= pace }
         // Lengthen odd-sized loops to a whole 4/8-bar phrase by holding their final chords.
         let mut total = p.bars();
         let want = [2.0, 4.0, 8.0, 16.0].into_iter().find(|w| *w >= total - 0.01).unwrap_or(16.0);
@@ -442,7 +508,22 @@ fn bar_pos(m: Meter, x: f64) -> f64 {
     b * m.beats() + if f < 0.01 { 0.0 } else if (f - 0.5).abs() < 0.01 { half } else { (f * m.beats() * 2.0).round() / 2.0 }
 }
 
+/// Write the harmony of the whole song, check it against the rules, and write it again if it misses any.
 pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out: &mut Vec<Formula>) -> Vec<ChordEv> {
+    let plain = sections.to_vec();
+    let mut best: Option<(usize, Vec<Section>, Vec<ChordEv>, Vec<Formula>)> = None;
+    for _ in 0..8 {
+        let mut s = plain.clone(); let mut f = vec![];
+        let ev = draft(r, c, &mut s, ending, &mut f);
+        let miss = super::appeal::chord_misses(&ev, s.len(), c.key);
+        if best.as_ref().map_or(true, |b| miss < b.0) { best = Some((miss, s, ev, f)) }
+        if miss == 0 { break }
+    }
+    let (_, s, ev, f) = best.unwrap();
+    sections.clone_from_slice(&s); out.extend(f); ev
+}
+
+fn draft(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out: &mut Vec<Formula>) -> Vec<ChordEv> {
     let g = c.g;
     let h = H { c, ext: (g.ext + r.range(-0.22, 0.22)).clamp(0.0, 1.0), spice: g.chroma * (0.35 + 1.1 * c.dna.adventure) * if c.f.name == "Children" { 0.2 } else { 1.0 } };
     let mut mats: BTreeMap<usize, Prog4> = BTreeMap::new();
@@ -455,7 +536,7 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
         let whose = |m: usize| match m { 0 => "verse", 1 => "hook", 4 => "theme", _ => "main" };
         // The first progression is the song's core; every other section grows out of it.
         let p = match mats.iter().next().map(|(k, p)| (*k, p.clone())) {
-            None => h.paced(r, main, *m == 1, None),
+            None => h.best(r, 14, |r| { let m2 = if matches!(main, Prog::JazzCycle | Prog::Blues) { main } else { src(r) }; h.paced(r, m2, *m == 1, None) }),
             Some((_, core)) if one_loop && !matches!(*m, 2 | 3 | 5) => core,
             Some((_, core)) if *m == 2 => if g.name == "Blues" { core } else { h.climb(r, &core) },
             // The middle eight of a jazz or blues tune visits other keys by tradition.
@@ -468,16 +549,16 @@ pub fn build(r: &mut Rng, c: &Ctx, sections: &mut [Section], ending: Ending, out
                     while per(&p) > per(&core) * 1.45 && p.slots.iter().all(|s| s.bars >= 1.0) { for s in &mut p.slots { s.bars /= 2.0 } }
                     while per(&p) < per(&core) / 1.45 { for s in &mut p.slots { s.bars *= 2.0 } }
                     p
-                } else { h.relative(r, &core, whose(k), 0.05) }
+                } else { h.best(r, 5, |r| h.relative(r, &core, whose(k), 0.05)) }
             }
             // A finale crowns the hook, so it stands on the hook's chords.
             Some((k, core)) if *m == 8 => match mats.get(&1) { Some(x) => { let x = x.clone(); h.relative(r, &x, "hook", 0.8) } None => h.relative(r, &core, whose(k), 0.8) },
-            Some((k, core)) => h.relative(r, &core, whose(k), 0.4),
+            Some((k, core)) => h.best(r, 5, |r| h.relative(r, &core, whose(k), 0.4)),
         };
         mats.insert(*m, p);
     }
     let base_id = *[0usize, 4, 1].iter().find(|k| mats.contains_key(k)).unwrap_or(mats.keys().next().unwrap_or(&0));
-    if mats.is_empty() { mats.insert(0, h.paced(r, main, false, None)); }
+    if mats.is_empty() { mats.insert(0, h.best(r, 14, |r| h.paced(r, main, false, None))); }
     let base = mats.get(&base_id).cloned().unwrap_or_else(|| mats.values().next().unwrap().clone());
     let hook = mats.get(&1).or(mats.get(&5)).cloned().unwrap_or_else(|| base.clone());
     mats.entry(6).or_insert_with(|| if r.chance(0.4) { hook.clone() } else { base.clone() });

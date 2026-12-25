@@ -254,7 +254,12 @@ impl Meter {
         match self { Meter::M44 => "4/4", Meter::M34 => "3/4", Meter::M68 => "6/8", Meter::M54 => "5/4", Meter::M78 => "7/8" }
     }
     /// Metrical weight of each step (Lerdahl & Jackendoff style grid), 0..1.
-    pub fn weights(self) -> Vec<f32> {
+    pub fn weights(self) -> &'static [f32] {
+        static W: std::sync::OnceLock<Vec<(Meter, Vec<f32>)>> = std::sync::OnceLock::new();
+        let all = W.get_or_init(|| [Meter::M44, Meter::M34, Meter::M68, Meter::M54, Meter::M78].map(|m| (m, m.make_weights())).into());
+        &all.iter().find(|x| x.0 == self).unwrap().1
+    }
+    fn make_weights(self) -> Vec<f32> {
         let n = self.steps();
         let mut w = vec![0.12f32; n];
         let mut p = 0;

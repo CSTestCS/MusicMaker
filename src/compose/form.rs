@@ -127,7 +127,45 @@ fn material(k: Kind, r: &mut Rng) -> usize {
     }
 }
 
+/// How far a form is from what keeps listeners: a tune soon, an early hook that returns, a late peak.
+fn judge(v: &[Section], c: &Ctx) -> f32 {
+    let bar = (c.meter.beats() * 60.0 / c.bpm as f64) as f32;
+    let total = v.iter().map(|s| s.bars).sum::<usize>() as f32 * bar;
+    let hooks: Vec<usize> = (0..v.len()).filter(|i| v[*i].kind.is_hook()).collect();
+    let mut x = 0.0;
+    if !matches!(c.f.form, FormKind::Drift | FormKind::Jingle) {
+        let wait: f32 = v.iter().take_while(|s| s.kind == Intro).map(|s| s.bars as f32 * bar).sum();
+        x += (wait - 20.0).max(0.0) / 10.0;
+        // Tension that builds and is released late.
+        if v.len() >= 4 {
+            let top = (0..v.len()).rev().max_by(|a, b| v[*a].energy.total_cmp(&v[*b].energy)).unwrap();
+            x += (0.65 - (v[top].start_bar + v[top].bars) as f32 * bar / total).max(0.0) * 4.0;
+        }
+    }
+    if matches!(c.f.form, FormKind::Song | FormKind::Dance | FormKind::Short) && !hooks.is_empty() {
+        let first = v[hooks[0]].start_bar as f32 * bar;
+        x += (first - if c.f.form == FormKind::Song { 64.0f32 } else { 78.0 }.min(total * 0.43)).max(0.0) / 15.0;
+        // Runs of hooks count once: what matters is that it comes back.
+        let visits = hooks.iter().filter(|i| **i == 0 || !v[**i - 1].kind.is_hook()).count();
+        x += ((total / 75.0).round().clamp(1.0, 3.0) - visits as f32).max(0.0) * 0.8;
+        let last = v[*hooks.last().unwrap()].start_bar as f32 * bar;
+        x += (total * 0.5 - last).max(0.0) / total * 3.0;
+    }
+    x
+}
+
+/// Draft several forms and keep the first that does everything a listener needs, or the closest.
 pub fn build(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Section>, Ending, bool) {
+    let mut best: Option<(f32, (Vec<Section>, Ending, bool), Vec<Formula>)> = None;
+    for _ in 0..24 {
+        let mut f = vec![]; let d = draft(r, c, secs, &mut f); let x = judge(&d.0, c);
+        if best.as_ref().map_or(true, |b| x < b.0 - 0.01) { best = Some((x, d, f)) }
+        if x < 0.02 { break }
+    }
+    let (_, d, f) = best.unwrap(); out.extend(f); d
+}
+
+fn draft(r: &mut Rng, c: &Ctx, secs: u32, out: &mut Vec<Formula>) -> (Vec<Section>, Ending, bool) {
     let (mut kinds, name) = template(r, c);
     let cumulative = name.starts_with("cumulative");
     let finale = name.starts_with("terminally");
@@ -392,6 +430,15 @@ pub fn arrange(r: &mut Rng, c: &Ctx, sections: &mut [Section], cumulative: bool,
             if s.layers[l] > 0.0 { if s.bars >= 4 { s.late[l] = true } else { s.layers[l] = 0.0 } }
             else { s.layers[l] = was * 0.92; if s.bars >= 8 { s.leave[l] = true } }
         }
+    }
+    // The entry of a sound is one of the surest ways to move a listener: every piece has at least one.
+    if n >= 3 && !(1..n).any(|i| (0..8).any(|l| sections[i].layers[l] > 0.0 && (sections[i - 1].layers[l] <= 0.0 || sections[i].late[l]))) {
+        let mut at: Vec<usize> = (1..n).filter(|i| sections[*i].bars >= 4).collect();
+        at.sort_by_key(|i| (i.abs_diff(n / 2), *i));
+        let spot = at.iter().find_map(|i| { let s = &sections[*i]; let on: Vec<usize> = (1..8).filter(|l| s.layers[*l] > 0.0).collect(); let l = on.iter().copied().filter(|l| ![5, 6].contains(l)).last().or(on.last().copied())?; (on.len() >= 2).then_some((*i, l)) });
+        if let Some((i, l)) = spot { sections[i].late[l] = true; sections[i].leave[l] = false; if i > 0 { sections[i - 1].leave[l] = true } told.push(format!("{} steps back and returns in the {}", ROLES[l].name().to_lowercase(), sections[i].label.to_lowercase())) }
+        else if let Some(i) = (1..n).find(|i| (1..8).any(|l| sections[*i].layers[l] <= 0.0 && present[l])) { let l = (1..8).find(|l| sections[i].layers[*l] <= 0.0 && present[*l]).unwrap(); sections[i].layers[l] = 0.5 }
+        else if let Some(l) = [3, 4, 2, 1, 7].into_iter().find(|l| sections[0].layers[*l] <= 0.0) { for s in &mut sections[n / 2..] { s.layers[l] = 0.45 } }
     }
     if held > 0 { told.push("parts enter and leave one or two at a time".into()) }
     // Loudness moves inside sections too.
